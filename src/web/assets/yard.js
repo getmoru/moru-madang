@@ -1,4 +1,5 @@
-// 모루 마당 화면. 서버 API(/api/...)만 쓰고, 외부 라이브러리는 쓰지 않는다.
+// 모루 마당 보기 전용 화면. yard-data.json 스냅샷만 읽고, 아무것도 바꾸지 않는다.
+// 쓰기(POST/PUT/PATCH/DELETE)는 이 파일에 없다. 바꾸려면 Supabase 대시보드에서 한다.
 "use strict";
 
 const SAMPLE = "[예시]";
@@ -127,16 +128,6 @@ function isOverdue(issue) {
     && Math.floor(Date.now() / 1000) > issue.due;
 }
 
-async function api(path, body) {
-  const opt = body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  };
-  const res = await fetch(path, opt);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `요청 실패 (${res.status})`);
-  return data;
-}
-
 let toastTimer;
 function toast(msg, kind = "ok") {
   const t = $("#toast");
@@ -146,15 +137,28 @@ function toast(msg, kind = "ok") {
   toastTimer = setTimeout(() => (t.className = "toast"), 3200);
 }
 
-// ---------- 마당 그리기 ----------
+// ---------- 마당 그리기 (읽기만 한다) ----------
 
 async function load() {
   try {
-    state.yard = await api("/api/yard");
+    // GET만 쓴다. 스냅샷(yard-data.json)은 madang sync가 만든다.
+    const res = await fetch("yard-data.json", { cache: "no-store" });
+    if (!res.ok) throw new Error("아직 동기화하지 않았습니다. madang sync를 실행해 주세요.");
+    state.yard = await res.json();
     render();
-    $("#refreshed").textContent = `마지막으로 둘러본 때: ${new Date().toLocaleTimeString("ko-KR")}`;
+    const link = $("#supabase-link");
+    if (state.yard.supabase_dashboard_url) {
+      link.href = state.yard.supabase_dashboard_url;
+      link.hidden = false;
+    } else {
+      link.hidden = true;
+    }
+    $("#refreshed").textContent = state.yard.synced_at
+      ? `마지막 동기화: ${when(state.yard.synced_at)} · 보기 전용`
+      : "보기 전용";
   } catch (e) {
-    toast(`마당을 불러오지 못했어요: ${e.message}`, "err");
+    $("#yard").innerHTML = `<p class="empty-spot">${esc(e.message)}</p>`;
+    toast(e.message, "err");
   }
 }
 
@@ -220,7 +224,7 @@ function renderYard() {
       more = `<button class="more-btn" id="more-closed">거둔 일감 ${total - 4}개 더 보기</button>`;
     }
     const empty = {
-      open: "선반이 비어 있어요. 새 일감을 맡겨 보세요.",
+      open: "선반이 비어 있어요.",
       in_progress: "화덕이 쉬고 있어요.",
       done: "물통에서 식히는 일감이 없어요.",
       closed: "아직 거둔 일감이 없어요.",
@@ -241,12 +245,12 @@ function renderYard() {
   $("#yard").innerHTML = html.join("");
 }
 
-// ---------- 일감 펼쳐 보기 ----------
+// ---------- 일감 펼쳐 보기 (읽기만 한다) ----------
 
-async function openIssue(id) {
+function openIssue(id) {
   state.openId = id;
   if (location.hash !== `#/issue/${id}`) history.replaceState(null, "", `#/issue/${id}`);
-  await renderDrawer(id, true);
+  renderDrawer(id);
   $("#veil").hidden = false;
   $("#drawer").classList.add("open");
   $("#drawer").setAttribute("aria-hidden", "false");
@@ -260,15 +264,11 @@ function closeIssue() {
   history.replaceState(null, "", location.pathname);
 }
 
-async function renderDrawer(id, fetchFresh = false) {
-  let issue = state.yard && state.yard.issues.find(i => i.id === id);
-  if (fetchFresh || !issue) {
-    try { issue = await api(`/api/issues/${id}`); } catch (e) { toast(e.message, "err"); closeIssue(); return; }
-  }
+function renderDrawer(id) {
+  const issue = state.yard && state.yard.issues.find(i => i.id === id);
+  if (!issue) { closeIssue(); return; }
   const t = splitTitle(issue.title);
   const stage = state.yard.stages.find(s => s.status === issue.status);
-  const keepAuthor = $("#note-author") ? $("#note-author").value : "owner";
-  const keepDraft = $("#note-body") ? $("#note-body").value : "";
   const notes = issue.comments.map((c, i) => `
     <li class="slip" style="--tilt:${(i % 2 ? 0.6 : -0.5)}deg">
       <div class="slip-head">${avatar(c.author, "sm")}<b>${esc(agent(c.author).name)}</b>
@@ -283,6 +283,12 @@ async function renderDrawer(id, fetchFresh = false) {
     issue.result ? `<div><dt>결과</dt><dd>${esc(issue.result)}</dd></div>` : (issue.status === "done" ? `<div><dt>결과</dt><dd>(없음)</dd></div>` : ""),
     issue.seen_by && issue.seen_by.length ? `<div><dt>읽은 쪽</dt><dd class="ava-row">${issue.seen_by.map(s => avatar(s, "sm")).join("")}</dd></div>` : "",
   ].join("");
+  const nextText = issue.next && issue.next.length
+    ? issue.next.map(n => `${esc(n.action)} (${esc(n.forge_name)})`).join(" · ")
+    : "더 갈 곳이 없어요";
+  const dash = state.yard.supabase_dashboard_url
+    ? `<p class="readonly-note">이 화면은 보기 전용이에요. 바꾸려면 <a href="${esc(state.yard.supabase_dashboard_url)}" target="_blank" rel="noopener">Supabase 대시보드</a>에서 issues 테이블을 열어 주세요.</p>`
+    : `<p class="readonly-note">이 화면은 보기 전용이에요. 바꾸려면 Supabase 대시보드에서 issues 테이블을 열어 주세요.</p>`;
   $("#drawer-body").innerHTML = `
     <div class="drawer-top st-${issue.status}">
       <button class="close-x" id="drawer-close" aria-label="닫기">×</button>
@@ -300,100 +306,29 @@ async function renderDrawer(id, fetchFresh = false) {
         <div><dt>마지막 손질</dt><dd>${esc(when(issue.updated_at))}</dd></div>
       </dl>
       ${issue.body ? `<div class="parchment">${esc(issue.body)}</div>` : `<div class="parchment empty">내용 없이 맡긴 일감이에요.</div>`}
-      <div class="labels">${issue.labels.map(l => `<code>${esc(l)}</code>`).join("")}<small>GitHub 이슈로 옮길 때 쓸 라벨</small></div>
+      <div class="labels">${issue.labels.map(l => `<code>${esc(l)}</code>`).join("")}<small>Supabase 행에도 같은 값이 들어 있어요</small></div>
 
-      <h3 class="sec">다음 단계로 옮기기</h3>
-      <div class="note-row"><label for="move-actor">옮기는 쪽</label>
-        <select id="move-actor">${state.yard.agents.map(a => `<option value="${esc(a.id)}" ${a.id === "owner" ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`).join("")}</select>
-        <small>거두기·치우기는 맡긴 쪽 또는 주인만 할 수 있어요</small></div>
-      <div class="next">${issue.next.map(n => `<button class="move-btn to-${n.status}" data-status="${n.status}">
-        ${esc(n.action)}<small>${esc(n.forge_name)}</small></button>`).join("")}</div>
+      <h3 class="sec">다음에 갈 수 있는 단계</h3>
+      <p>${nextText}</p>
+      ${dash}
 
       <h3 class="sec">붙은 쪽지 <span class="count">${issue.comments.length}</span></h3>
       ${notes ? `<ol class="slips">${notes}</ol>` : `<p class="empty-spot">아직 붙은 쪽지가 없어요.</p>`}
-
-      <form class="note-form" id="note-form">
-        <div class="note-row"><label for="note-author">쪽지 쓰는 쪽</label>
-          <select id="note-author">${state.yard.agents.map(a => `<option value="${esc(a.id)}" ${a.id === keepAuthor ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`).join("")}</select></div>
-        <textarea id="note-body" rows="3" maxlength="20000" placeholder="일감 옆에 붙일 쪽지를 적어 주세요" required>${esc(keepDraft)}</textarea>
-        <button class="plank-btn small" type="submit">쪽지 붙이기</button>
-      </form>
     </div>`;
 }
 
-// ---------- 일감 맡기기 ----------
+// ---------- 이벤트 (읽기만 한다) ----------
 
-function openLeave() {
-  const y = state.yard;
-  $("#leave-from").innerHTML = y.agents.map(a => `<label class="pick-chip">
-      <input type="radio" name="from" value="${esc(a.id)}" ${a.id === "owner" ? "checked" : ""}>${avatar(a.id, "sm")}<span>${esc(a.role)}</span></label>`).join("");
-  $("#leave-to").innerHTML = `<label class="pick-chip">
-      <input type="checkbox" name="to" value="all"><span class="ava everyone sm" title="모두에게">모두</span><span>모두에게</span></label>`
-    + y.agents.map(a => `<label class="pick-chip">
-      <input type="checkbox" name="to" value="${esc(a.id)}">${avatar(a.id, "sm")}<span>${esc(a.role)}</span></label>`).join("");
-  $("#leave-form").reset();
-  $("#leave-dialog").showModal();
-  $("#leave-form [name=title]").focus();
-}
-
-// ---------- 이벤트 ----------
-
-document.addEventListener("click", async e => {
+document.addEventListener("click", e => {
   const who = e.target.closest(".folk-chip");
   if (who) { state.focus = who.dataset.who || null; render(); return; }
   if (e.target.closest("#more-closed")) { state.showAllClosed = true; renderYard(); return; }
   const tag = e.target.closest(".tag");
   if (tag) { openIssue(Number(tag.dataset.id)); return; }
   if (e.target.closest("#drawer-close") || e.target.id === "veil") { closeIssue(); return; }
-  const move = e.target.closest(".move-btn");
-  if (move && state.openId != null) {
-    move.disabled = true;
-    try {
-      const actor = $("#move-actor") ? $("#move-actor").value : undefined;
-      const body = { status: move.dataset.status, actor };
-      if (move.dataset.status === "done") {
-        const result = window.prompt("담금질할 때 남길 결과(요약 + 링크)를 적어 주세요. 비워 두면 결과 없이 올립니다.");
-        if (result) body.result = result;
-      }
-      const it = await api(`/api/issues/${state.openId}/status`, body);
-      toast(`#${it.id} 일감을 ${it.forge_name} 자리로 옮겼어요`);
-      await load();
-    } catch (err) { toast(err.message, "err"); move.disabled = false; }
-  }
+  if (e.target.closest("#refresh-btn")) { load(); return; }
 });
 
-document.addEventListener("submit", async e => {
-  if (e.target.id === "note-form") {
-    e.preventDefault();
-    const body = $("#note-body").value;
-    try {
-      await api(`/api/issues/${state.openId}/notes`, { author: $("#note-author").value, body });
-      $("#note-body").value = "";
-      toast("쪽지를 붙였어요");
-      await load();
-    } catch (err) { toast(err.message, "err"); }
-  }
-  if (e.target.id === "leave-form") {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const to = f.getAll("to");
-    if (!to.length) { toast("받는 쪽을 골라 주세요. 모두에게는 '모두에게'를 고르세요.", "err"); return; }
-    try {
-      const dueRaw = f.get("due");
-      const it = await api("/api/issues", {
-        title: f.get("title"), body: f.get("body") || "", from: f.get("from"), to,
-        kind: f.get("kind") || "task", priority: f.get("priority") || "normal",
-        due: dueRaw ? new Date(dueRaw).toISOString() : undefined,
-      });
-      $("#leave-dialog").close();
-      toast(`#${it.id} 일감을 마당 선반에 놓았어요`);
-      await load();
-    } catch (err) { toast(err.message, "err"); }
-  }
-});
-
-$("#leave-btn").addEventListener("click", openLeave);
-$("#leave-cancel").addEventListener("click", () => $("#leave-dialog").close());
 document.addEventListener("keydown", e => { if (e.key === "Escape" && state.openId != null) closeIssue(); });
 
 function fromHash() {
@@ -401,8 +336,5 @@ function fromHash() {
   if (m) openIssue(Number(m[1]));
 }
 window.addEventListener("hashchange", fromHash);
-
-// 다른 에이전트가 CLI로 바꾼 것도 보이도록 가끔 다시 둘러본다.
-setInterval(() => { if (!document.hidden && !$("#leave-dialog").open && !document.activeElement.matches("textarea")) load(); }, 20000);
 
 load().then(fromHash);

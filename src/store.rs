@@ -26,6 +26,8 @@ pub enum StoreError {
     InvalidTransition { from: Status, to: Status },
     /// 거두기/취소처럼 권한이 필요한 행동을 권한 없는 쪽이 하려 할 때.
     Forbidden(String),
+    /// Supabase 같은 원격 저장소와 통신할 때의 오류. 키 값은 절대 들어가지 않는다.
+    Remote(String),
     Io(std::io::Error),
     Json(serde_json::Error),
 }
@@ -39,6 +41,7 @@ impl fmt::Display for StoreError {
                 write!(f, "상태를 {from}에서 {to} 상태로 바꿀 수 없습니다")
             }
             StoreError::Forbidden(msg) => write!(f, "{msg}"),
+            StoreError::Remote(msg) => write!(f, "원격 저장소 오류: {msg}"),
             StoreError::Io(e) => write!(f, "파일 오류: {e}"),
             StoreError::Json(e) => write!(f, "JSON 오류: {e}"),
         }
@@ -136,6 +139,19 @@ impl LocalStore {
 
     pub fn file_path(&self) -> PathBuf {
         self.dir.join(Self::FILE_NAME)
+    }
+
+    /// 로컬 캐시를 통째로 바꾼다. `madang sync`가 Supabase에서 내려받은
+    /// 일감으로 캐시를 갈아엎을 때 쓴다. 다음 id는 가장 큰 id + 1이다.
+    pub fn replace_all(&self, issues: Vec<Issue>) -> Result<()> {
+        let next_id = issues.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        let _guard = self.acquire_lock()?;
+        let db = Db {
+            version: 2,
+            next_id,
+            issues,
+        };
+        self.save(&db)
     }
 
     pub fn lock_path(&self) -> PathBuf {
@@ -253,7 +269,8 @@ fn find_mut(db: &mut Db, id: u64) -> Result<&mut Issue> {
 }
 
 /// 거두기/취소는 맡긴 쪽(`from`) 또는 `owner`만 할 수 있다.
-fn require_closer(issue: &Issue, actor: Option<Agent>, action: &str) -> Result<()> {
+/// LocalStore와 SupabaseStore가 같은 규칙을 쓰도록 공용으로 둔다.
+pub(crate) fn require_closer(issue: &Issue, actor: Option<Agent>, action: &str) -> Result<()> {
     match actor {
         Some(a) if a == issue.from || a == Agent::Owner => Ok(()),
         Some(_) => Err(StoreError::Forbidden(format!(

@@ -7,6 +7,7 @@
 //!   status         상태 직접 바꾸기  finish(close)     거두기(닫기)
 //!   cancel         치우기(취소)      seen              읽음 표시
 //!   seed           빈 마당에 예시 일감 넣기
+//!   sync           Supabase에서 내려받아 로컬 캐시와 화면 스냅샷 만들기
 //!
 //! 재설계(2026-12-11) 규칙:
 //! - 받는 쪽(`to`)은 필수. 모두에게는 `--to all`.
@@ -164,10 +165,23 @@ enum Command {
     },
     /// 마당이 비어 있으면 예시 일감([예시]로 시작)을 넣기
     Seed,
+    /// Supabase(본체)에서 일감을 내려받아 로컬 캐시와 정적 화면 스냅샷(yard-data.json) 만들기.
+    /// SUPABASE_URL / SUPABASE_KEY 환경 변수가 필요하다.
+    Sync,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // sync는 Supabase 저장소를 쓰므로 로컬 저장소를 만들기 전에 처리한다.
+    if matches!(cli.command, Command::Sync) {
+        return match run_sync(&cli) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("오류: {msg}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut store = LocalStore::new(&cli.dir);
     match run(&cli, &mut store) {
         Ok(()) => ExitCode::SUCCESS,
@@ -176,6 +190,30 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `madang sync`: Supabase에서 내려받아 로컬 캐시를 갈아엎고 스냅샷을 쓴다.
+fn run_sync(cli: &Cli) -> Result<(), String> {
+    let report = moru_madang::sync::sync_from_supabase(&cli.dir)?;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "pulled": report.pulled,
+                "synced_at": report.synced_at,
+                "dashboard_url": report.dashboard_url,
+            })
+        );
+    } else {
+        println!(
+            "Supabase에서 일감 {}개를 내려받아 로컬 캐시와 yard-data.json을 만들었습니다",
+            report.pulled
+        );
+        if let Some(url) = &report.dashboard_url {
+            println!("Supabase 대시보드: {url}");
+        }
+    }
+    Ok(())
 }
 
 fn now_secs() -> u64 {
@@ -310,6 +348,10 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
             } else {
                 println!("예시 일감 {n}개를 마당에 놓았습니다 (제목이 [예시]로 시작합니다)");
             }
+        }
+        Command::Sync => {
+            // main()에서 먼저 처리하므로 여기에 오지 않는다.
+            unreachable!("sync는 main()에서 처리합니다")
         }
     }
     Ok(())

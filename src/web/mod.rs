@@ -1,28 +1,25 @@
-//! 마당을 웹으로 보여 주는 작은 HTTP 서버 (axum).
+//! 마당 정적 화면 (보기 전용).
+//!
+//! `madang-yard`는 이제 쓰기 API가 없는 정적 파일 서버이다. 화면은
+//! `yard-data.json` 스냅샷만 읽고, 아무것도 바꾸지 않는다. 바꾸려면
+//! Supabase 대시보드에서 issues 테이블을 열어야 한다.
 //!
 //! - `GET /`                       마당 화면 (한 장짜리 HTML + CSS + JS)
-//! - `GET /api/yard`               참여자, 단계, 모든 일감
-//! - `GET /api/issues/{id}`        일감 하나와 쪽지
-//! - `POST /api/issues`            일감 맡기기 `{title, body, from, to: [], kind?, priority?, due?}`
-//! - `POST /api/issues/{id}/notes` 쪽지 붙이기 `{author, body}`
-//! - `POST /api/issues/{id}/status` 상태 바꾸기 `{status, actor?, result?}` (전이 규칙은 `Status::can_transition_to`)
-//! - `POST /api/issues/{id}/seen`  읽음 표시 `{agent}`
-//! - `POST /api/issues/{id}/result` 결과 남기기 `{result}`
+//! - `GET /assets/yard.css`        화면 스타일
+//! - `GET /assets/yard.js`         화면 동작 (yard-data.json만 읽는다)
+//! - `GET /yard-data.json`         스냅샷 (`madang sync`가 만든다)
+//! - `GET /favicon.svg`            모루 아이콘
 //!
-//! 인증은 없다. 기본으로 127.0.0.1에만 열고, 밖으로 공개하지 않는다.
-//! 거두기/취소는 맡긴 쪽 또는 `owner`만 할 수 있어서, 상태 바꾸기 요청에는
-//! `actor`를 함께 보낸다.
+//! 스냅샷이 없으면 화면에 "아직 동기화하지 않았습니다"가 보인다.
+//! 인증이 없으므로 기본으로 127.0.0.1에만 열고, 밖으로 공개하지 않는다.
 
-use crate::model::{Agent, Issue, Kind, NewIssue, Priority, Status};
-use crate::store::{ListFilter, Store, StoreError};
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use crate::model::{Agent, Issue, Status};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use serde::Serialize;
+use std::path::PathBuf;
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const YARD_CSS: &str = include_str!("assets/yard.css");
@@ -30,28 +27,16 @@ const YARD_JS: &str = include_str!("assets/yard.js");
 /// 모루(모루대) 모양 아이콘
 const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#2a1b12"/><path d="M5 11h22c0 3-3 5-8 5h-1v4h4v4H10v-4h4v-4h-2c-4 0-7-2-7-5z" fill="#c9ced3"/><circle cx="25" cy="7" r="2" fill="#ff8a3d"/></svg>"##;
 
-/// 서버가 함께 쓰는 저장소. 한 프로세스 안의 쓰기는 이 잠금으로 줄을 세운다.
-pub type SharedStore = Arc<Mutex<Box<dyn Store + Send>>>;
-
-pub fn shared(store: impl Store + Send + 'static) -> SharedStore {
-    Arc::new(Mutex::new(Box::new(store)))
-}
-
-/// 마당 화면과 API를 담은 라우터.
-pub fn router(store: SharedStore) -> Router {
+/// `madang-yard`가 서빙하는 정적 라우터. 상태가 없고, 쓰기 경로가 없다.
+/// `dir`은 `yard-data.json` 스냅샷이 있는 데이터 디렉터리이다.
+pub fn router(dir: PathBuf) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/assets/yard.css", get(css))
         .route("/assets/yard.js", get(js))
+        .route("/yard-data.json", get(snapshot))
         .route("/favicon.svg", get(favicon))
-        .route("/api/yard", get(yard))
-        .route("/api/issues", post(create_issue))
-        .route("/api/issues/{id}", get(get_issue))
-        .route("/api/issues/{id}/notes", post(add_note))
-        .route("/api/issues/{id}/status", post(set_status))
-        .route("/api/issues/{id}/seen", post(mark_seen))
-        .route("/api/issues/{id}/result", post(set_result))
-        .with_state(store)
+        .with_state(dir)
 }
 
 // ---------- 화면에 보낼 모양 ----------
@@ -98,7 +83,7 @@ pub fn stage_view(s: Status) -> StageView {
 pub struct NextStep {
     pub status: &'static str,
     pub forge_name: &'static str,
-    /// 버튼에 쓰는 마당 말
+    /// 다음 단계 이름 (보기 전용 화면에서는 설명으로만 쓴다)
     pub action: &'static str,
 }
 
@@ -120,7 +105,7 @@ pub struct IssueView {
     pub issue: Issue,
     pub forge_name: &'static str,
     pub labels: Vec<String>,
-    /// 지금 상태에서 갈 수 있는 상태들
+    /// 지금 상태에서 갈 수 있는 상태들 (보기 전용 화면에서는 설명으로만 쓴다)
     pub next: Vec<NextStep>,
 }
 
@@ -142,58 +127,40 @@ pub fn issue_view(issue: Issue) -> IssueView {
     }
 }
 
+/// `madang sync`가 만드는 스냅샷(`yard-data.json`) 모양.
+/// 화면은 이 파일만 읽는다. 키는 들어가지 않는다.
 #[derive(Serialize)]
-pub struct YardView {
+pub struct YardSnapshot {
     pub agents: Vec<AgentView>,
     pub stages: Vec<StageView>,
     pub issues: Vec<IssueView>,
+    /// 동기화한 시각 (Unix 초)
+    pub synced_at: u64,
+    /// Supabase 대시보드 URL. "Supabase에서 열기" 링크에 쓴다. 없으면 링크를 숨긴다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supabase_dashboard_url: Option<String>,
+    /// 이 화면은 보기 전용이다.
+    pub read_only: bool,
 }
 
-// ---------- 오류 ----------
-
-pub struct ApiError(StatusCode, String);
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        #[derive(Serialize)]
-        struct Body {
-            error: String,
-        }
-        (self.0, Json(Body { error: self.1 })).into_response()
+/// 일감 목록에서 스냅샷을 만든다. 최근에 손댄 일감이 위로 온다.
+pub fn yard_snapshot(
+    mut issues: Vec<Issue>,
+    synced_at: u64,
+    supabase_dashboard_url: Option<String>,
+) -> YardSnapshot {
+    issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+    YardSnapshot {
+        agents: Agent::ALL.into_iter().map(agent_view).collect(),
+        stages: Status::ALL.into_iter().map(stage_view).collect(),
+        issues: issues.into_iter().map(issue_view).collect(),
+        synced_at,
+        supabase_dashboard_url,
+        read_only: true,
     }
 }
 
-impl From<StoreError> for ApiError {
-    fn from(e: StoreError) -> Self {
-        let code = match &e {
-            StoreError::NotFound(_) => StatusCode::NOT_FOUND,
-            StoreError::Invalid(_) => StatusCode::BAD_REQUEST,
-            StoreError::InvalidTransition { .. } => StatusCode::CONFLICT,
-            StoreError::Forbidden(_) => StatusCode::FORBIDDEN,
-            StoreError::Io(_) | StoreError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-        ApiError(code, e.to_string())
-    }
-}
-
-impl From<JsonRejection> for ApiError {
-    fn from(e: JsonRejection) -> Self {
-        ApiError(StatusCode::BAD_REQUEST, format!("요청 형식이 올바르지 않습니다: {}", e.body_text()))
-    }
-}
-
-fn bad(msg: String) -> ApiError {
-    ApiError(StatusCode::BAD_REQUEST, msg)
-}
-
-type ApiResult<T> = Result<Json<T>, ApiError>;
-
-fn lock(store: &SharedStore) -> std::sync::MutexGuard<'_, Box<dyn Store + Send>> {
-    // 다른 요청이 패닉으로 잠금을 놓쳐도 파일 자체는 원자적으로 저장되므로 계속 쓴다.
-    store.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-// ---------- 핸들러 ----------
+// ---------- 정적 핸들러 ----------
 
 async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
@@ -211,148 +178,23 @@ async fn favicon() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG)
 }
 
-async fn yard(State(store): State<SharedStore>) -> ApiResult<YardView> {
-    let mut issues = lock(&store).list_issues(&ListFilter::default())?;
-    // 최근에 손댄 일감이 위로
-    issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
-    Ok(Json(YardView {
-        agents: Agent::ALL.into_iter().map(agent_view).collect(),
-        stages: Status::ALL.into_iter().map(stage_view).collect(),
-        issues: issues.into_iter().map(issue_view).collect(),
-    }))
-}
-
-async fn get_issue(State(store): State<SharedStore>, Path(id): Path<u64>) -> ApiResult<IssueView> {
-    Ok(Json(issue_view(lock(&store).get_issue(id)?)))
-}
-
-#[derive(Deserialize)]
-pub struct CreateReq {
-    pub title: String,
-    #[serde(default)]
-    pub body: String,
-    pub from: String,
-    #[serde(default)]
-    pub to: Vec<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub priority: Option<String>,
-    /// 기한. Unix 초 숫자 또는 RFC 3339 문자열.
-    #[serde(default)]
-    pub due: Option<serde_json::Value>,
-}
-
-async fn create_issue(
-    State(store): State<SharedStore>,
-    req: Result<Json<CreateReq>, JsonRejection>,
-) -> Result<(StatusCode, Json<IssueView>), ApiError> {
-    let Json(req) = req?;
-    let from: Agent = req.from.parse().map_err(bad)?;
-    let to = req
-        .to
-        .iter()
-        .map(|s| s.parse::<Agent>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(bad)?;
-    let kind: Kind = match &req.kind {
-        Some(k) => k.parse().map_err(bad)?,
-        None => Kind::default(),
-    };
-    let priority: Priority = match &req.priority {
-        Some(p) => p.parse().map_err(bad)?,
-        None => Priority::default(),
-    };
-    let due: Option<u64> = match &req.due {
-        Some(serde_json::Value::Number(n)) => Some(n.as_u64().ok_or_else(|| bad("기한이 올바르지 않습니다".into()))?),
-        Some(serde_json::Value::String(s)) => Some(crate::model::parse_due(s).map_err(bad)?),
-        Some(_) => return Err(bad("기한은 Unix 초 숫자 또는 RFC 3339 문자열로 적어 주세요".into())),
-        None => None,
-    };
-    let issue = lock(&store).create_issue(NewIssue {
-        title: req.title,
-        body: req.body,
-        kind,
-        priority,
-        due,
-        from,
-        to,
-    })?;
-    Ok((StatusCode::CREATED, Json(issue_view(issue))))
-}
-
-#[derive(Deserialize)]
-pub struct NoteReq {
-    pub author: String,
-    pub body: String,
-}
-
-async fn add_note(
-    State(store): State<SharedStore>,
-    Path(id): Path<u64>,
-    req: Result<Json<NoteReq>, JsonRejection>,
-) -> ApiResult<IssueView> {
-    let Json(req) = req?;
-    let author: Agent = req.author.parse().map_err(bad)?;
-    Ok(Json(issue_view(lock(&store).add_comment(id, author, &req.body)?)))
-}
-
-#[derive(Deserialize)]
-pub struct StatusReq {
-    pub status: String,
-    /// 바꾸는 사람. closed/cancelled로 바꿀 때는 필수 (맡긴 쪽 또는 owner).
-    #[serde(default)]
-    pub actor: Option<String>,
-    /// done으로 올릴 때 함께 남길 결과 요약 + 링크.
-    #[serde(default)]
-    pub result: Option<String>,
-}
-
-async fn set_status(
-    State(store): State<SharedStore>,
-    Path(id): Path<u64>,
-    req: Result<Json<StatusReq>, JsonRejection>,
-) -> ApiResult<IssueView> {
-    let Json(req) = req?;
-    let status: Status = req.status.parse().map_err(bad)?;
-    let actor: Option<Agent> = match &req.actor {
-        Some(a) => Some(a.parse().map_err(bad)?),
-        None => None,
-    };
-    let mut store = lock(&store);
-    if status == Status::Done {
-        if let Some(r) = &req.result {
-            store.set_result(id, r)?;
-        }
+async fn snapshot(
+    axum::extract::State(dir): axum::extract::State<PathBuf>,
+) -> Response {
+    let path = dir.join(crate::sync::SNAPSHOT_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            text,
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "아직 동기화하지 않았습니다. madang sync를 실행해 주세요."
+            })),
+        )
+            .into_response(),
     }
-    Ok(Json(issue_view(store.set_status(id, status, actor)?)))
-}
-
-#[derive(Deserialize)]
-pub struct SeenReq {
-    pub agent: String,
-}
-
-async fn mark_seen(
-    State(store): State<SharedStore>,
-    Path(id): Path<u64>,
-    req: Result<Json<SeenReq>, JsonRejection>,
-) -> ApiResult<IssueView> {
-    let Json(req) = req?;
-    let agent: Agent = req.agent.parse().map_err(bad)?;
-    Ok(Json(issue_view(lock(&store).mark_seen(id, agent)?)))
-}
-
-#[derive(Deserialize)]
-pub struct ResultReq {
-    pub result: String,
-}
-
-async fn set_result(
-    State(store): State<SharedStore>,
-    Path(id): Path<u64>,
-    req: Result<Json<ResultReq>, JsonRejection>,
-) -> ApiResult<IssueView> {
-    let Json(req) = req?;
-    Ok(Json(issue_view(lock(&store).set_result(id, &req.result)?)))
 }

@@ -29,9 +29,12 @@
     <h1>모루 마당</h1>
     <p>대장간 앞 마당 · 일감을 맡기고, 달구고, 담금질해서, 거둬 가는 곳</p>
   </div>
-  <button class="plank-btn" id="leave-btn" type="button">
-    <span class="plank-icon" aria-hidden="true">＋</span> 일감 맡기기
+  <button class="plank-btn" id="refresh-btn" type="button">
+    <span class="plank-icon" aria-hidden="true">↻</span> 다시 보기
   </button>
+  <a class="plank-btn" id="supabase-link" href="#" target="_blank" rel="noopener" hidden>
+    Supabase에서 열기
+  </a>
 </header>
 
 <section class="folk" aria-label="마당 사람들">
@@ -46,7 +49,7 @@
 </main>
 
 <footer class="yard-foot">
-  <span>moru-madang · 본체는 GitHub 이슈, 로컬 JSON은 캐시 · 인증 없음 (이 컴퓨터에서만 쓰세요)</span>
+  <span>moru-madang · 보기 전용 · 본체는 Supabase, 로컬 JSON은 캐시 · 바꾸려면 Supabase 대시보드에서</span>
   <span id="refreshed"></span>
 </footer>
 
@@ -55,55 +58,6 @@
 <aside class="drawer" id="drawer" aria-hidden="true" aria-label="일감 펼쳐 보기">
   <div id="drawer-body"></div>
 </aside>
-
-<!-- 일감 맡기기 -->
-<dialog class="leave-dialog" id="leave-dialog">
-  <form id="leave-form" method="dialog">
-    <h2>마당에 일감 맡기기</h2>
-    <label class="field">
-      <span>제목</span>
-      <input name="title" required maxlength="200" placeholder="예: 릴리스 노트 초안 써 주기" autocomplete="off">
-    </label>
-    <div class="field">
-      <span>맡기는 쪽</span>
-      <div class="pick" id="leave-from"></div>
-    </div>
-    <div class="field">
-      <span>받는 쪽 <em>(필수. 모두에게는 '모두에게'를 고르세요)</em></span>
-      <div class="pick" id="leave-to"></div>
-    </div>
-    <div class="field-row">
-      <label class="field">
-        <span>종류</span>
-        <select name="kind">
-          <option value="task" selected>할 일 (task)</option>
-          <option value="question">질문 (question)</option>
-          <option value="fyi">알림 (fyi)</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>우선순위</span>
-        <select name="priority">
-          <option value="low">낮음 (low)</option>
-          <option value="normal" selected>보통 (normal)</option>
-          <option value="high">높음 (high)</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>기한 (선택)</span>
-        <input type="datetime-local" name="due">
-      </label>
-    </div>
-    <label class="field">
-      <span>내용</span>
-      <textarea name="body" rows="4" maxlength="20000" placeholder="무엇을 만들어 주면 되는지 적어 주세요. 비밀 값(토큰, 비밀번호)은 적지 마세요."></textarea>
-    </label>
-    <div class="dialog-actions">
-      <button type="button" class="ghost-btn" id="leave-cancel">그만두기</button>
-      <button type="submit" class="plank-btn small">마당에 놓기</button>
-    </div>
-  </form>
-</dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

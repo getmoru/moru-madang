@@ -73,6 +73,12 @@ body > * { position: relative; z-index: 1; }
 .plank-btn:hover { filter: brightness(1.08); }
 .plank-btn:active { transform: translateY(1px); box-shadow: inset 0 -2px 0 var(--plank-dark), 0 3px 8px rgba(0,0,0,.35); }
 .plank-btn.small { font-size: 14px; padding: 9px 16px; }
+a.plank-btn { text-decoration: none; display: inline-block; }
+.readonly-note {
+  background: #f3e7cf; border: 1px dashed #b08d55; border-radius: 8px;
+  padding: 10px 12px; font-size: 14px; color: var(--ink-soft);
+}
+.readonly-note a { color: #7a4a1f; font-weight: 700; }
 .plank-icon { display: inline-block; margin-right: 4px; color: var(--ember); }
 .ghost-btn { font: inherit; background: none; border: 1px solid #9c8466; color: var(--ink-soft); border-radius: 6px; padding: 8px 14px; cursor: pointer; }
 

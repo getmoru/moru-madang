@@ -95,3 +95,24 @@ fn redesigned_commands_work() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sync_without_config_fails_with_setup_hint() {
+    // Supabase 설정이 없으면 sync는 네트워크에 닿지 않고 설정 방법을 알려준다.
+    let dir = std::env::temp_dir().join(format!("moru-madang-cli-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_madang"))
+        .arg("--dir")
+        .arg(&dir)
+        .arg("sync")
+        .env_remove("SUPABASE_URL")
+        .env_remove("SUPABASE_KEY")
+        .output()
+        .expect("madang 실행");
+    let text = String::from_utf8_lossy(&out.stdout).to_string()
+        + &String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("SUPABASE_URL"), "{text}");
+    assert!(!text.contains("SUPABASE_KEY="), "키 값을 찍으면 안 된다");
+    let _ = std::fs::remove_dir_all(&dir);
+}
