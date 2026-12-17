@@ -523,7 +523,10 @@ test("yard includes Geuli and recognizes Geuli's assignment labels", async (t) =
         labels: ["to:geuli", "claimed:geuli", "status:in_progress"].map(name => ({ name })),
       }]);
     }
-    assert.equal(new URL(url).pathname, "/repos/test/roster/contents/madang-profiles.json");
+    assert.ok([
+      "/repos/test/roster/contents/madang-profiles.json",
+      "/repos/test/roster/contents/madang-auth.json",
+    ].includes(new URL(url).pathname));
     return Response.json({}, { status: 404 });
   });
 

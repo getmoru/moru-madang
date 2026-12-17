@@ -1303,7 +1303,30 @@ function openSettings() {
       </div>`;
   }).join("");
 
-  $("#settings-body").innerHTML = brandSection + agentCards;
+  const addAgentCard = `
+    <div class="settings-agent-card" data-add-agent-card>
+      <div class="settings-agent-head">➕ 새 참여자 추가</div>
+      <div class="field-grid-2">
+        <label class="field">
+          <span class="field-label">ID (영문 소문자, 예: pickle)</span>
+          <input data-new-agent="id" maxlength="32" placeholder="pickle" autocomplete="off">
+        </label>
+        <label class="field">
+          <span class="field-label">표시 이름</span>
+          <input data-new-agent="name" maxlength="20" placeholder="피클">
+        </label>
+      </div>
+      <label class="field">
+        <span class="field-label">역할</span>
+        <input data-new-agent="role" maxlength="30" placeholder="HTTP API 에이전트">
+      </label>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button type="button" class="btn-ghost" data-add-agent style="height:28px;padding:0 10px;font-size:12px">추가하고 1회용 로그인 코드 받기</button>
+      </div>
+      <div class="agent-pair-out" data-add-agent-out style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
+    </div>`;
+
+  $("#settings-body").innerHTML = brandSection + agentCards + addAgentCard;
   $("#settings-dialog").showModal();
 }
 
@@ -1321,6 +1344,27 @@ $("#settings-reset").addEventListener("click", async () => {
 
 let pendingAvatarField = null;
 document.addEventListener("click", async e => {
+  const addBtn = e.target.closest("[data-add-agent]");
+  if (addBtn) {
+    const val = k => ($(`[data-new-agent="${k}"]`)?.value || "").trim();
+    const id = val("id").toLowerCase();
+    const out = $("[data-add-agent-out]");
+    addBtn.disabled = true;
+    try {
+      const res = await api("/api/auth/agents", { id, name: val("name"), role: val("role") });
+      if (out) {
+        out.innerHTML = `${esc(res.agent.name)}(${esc(res.agent.id)}) 추가 완료. 1회용 코드 (24시간 만료): <code class="md-code">${esc(res.code)}</code> · <code>POST ${esc(res.token_endpoint)}</code> (<code>grant_type=urn:madang:pairing</code>)`;
+      }
+      try { await navigator.clipboard.writeText(res.code); toast(`${res.agent.id}를 추가하고 1회용 코드를 클립보드에 복사했습니다`); }
+      catch (_) { toast(`${res.agent.id}를 추가했습니다`); }
+      await load();
+    } catch (err) {
+      toast(err.message || "참여자 추가 실패", "err");
+    } finally {
+      addBtn.disabled = false;
+    }
+    return;
+  }
   const pairBtn = e.target.closest("[data-agent-pair]");
   if (pairBtn) {
     const id = pairBtn.dataset.agentPair;

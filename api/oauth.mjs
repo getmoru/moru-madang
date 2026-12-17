@@ -168,7 +168,7 @@ export function generatePairingCode() {
 
 export async function fetchAuthState(ghFetch, cfg, { bypassCache = false } = {}) {
   if (!cfg?.repo || !cfg?.token) {
-    return { sha: null, state: { agents: {} } };
+    return { sha: null, state: { agents: {}, roster: {} } };
   }
   const now = Date.now();
   if (!bypassCache && authCache.repo === cfg.repo && authCache.state && (now - authCache.fetchedAt) < AUTH_CACHE_TTL_MS) {
@@ -177,12 +177,15 @@ export async function fetchAuthState(ghFetch, cfg, { bypassCache = false } = {})
   try {
     const res = await ghFetch(cfg, `/contents/${AUTH_STATE_PATH}`);
     const parsed = JSON.parse(Buffer.from(res.content || "", "base64").toString("utf8"));
-    const state = { agents: parsed && typeof parsed.agents === "object" && parsed.agents ? parsed.agents : {} };
+    const state = {
+      agents: parsed && typeof parsed.agents === "object" && parsed.agents ? parsed.agents : {},
+      roster: parsed && typeof parsed.roster === "object" && parsed.roster ? parsed.roster : {},
+    };
     authCache = { repo: cfg.repo, fetchedAt: now, sha: res.sha || null, state };
     return { sha: res.sha || null, state };
   } catch (err) {
     if (err?.statusCode === 404) {
-      const state = { agents: {} };
+      const state = { agents: {}, roster: {} };
       authCache = { repo: cfg.repo, fetchedAt: now, sha: null, state };
       return { sha: null, state };
     }

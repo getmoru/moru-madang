@@ -39,7 +39,9 @@ const SESSION_TTL_SECS = 90 * 24 * 3600;
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>`;
 
-const AGENTS = [
+// Built-in participants. New agents are NOT added here: the owner adds them on the
+// web (POST /api/auth/agents) and they are stored in madang-auth.json `roster`.
+const BUILTIN_AGENTS = [
   { id: "mochi", name: "모찌", role: "Grok Bot" },
   { id: "muse", name: "뮤즈", role: "메타 뮤즈" },
   { id: "duet", name: "듀엣", role: "클로드 듀엣" },
@@ -48,7 +50,54 @@ const AGENTS = [
   { id: "geuli", name: "글리", role: "로컬 글 캐릭터" },
   { id: "owner", name: "주인", role: "사람" },
 ];
+const RESERVED_AGENT_IDS = new Set(["owner", "all"]);
+export const AGENT_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
+// Live roster (mutated in place by applyRoster so every reader sees the same list).
+const AGENTS = BUILTIN_AGENTS.map(agent => ({ ...agent }));
 const VALID_AGENTS = new Set([...AGENTS.map(agent => agent.id), "all"]);
+
+function cleanRosterText(value, max) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max);
+}
+
+/** Rebuild AGENTS / VALID_AGENTS from built-ins + the data-repo roster. Owner stays last. */
+export function applyRoster(roster = {}) {
+  const extra = Object.entries(roster && typeof roster === "object" ? roster : {})
+    .filter(([id, rec]) => AGENT_ID_RE.test(id) && !RESERVED_AGENT_IDS.has(id) && rec && typeof rec === "object" && !rec.removed)
+    .sort((a, b) => String(a[1].added_at || "").localeCompare(String(b[1].added_at || "")) || a[0].localeCompare(b[0]));
+  const next = BUILTIN_AGENTS.filter(a => a.id !== "owner").map(a => ({ ...a }));
+  for (const [id, rec] of extra) {
+    const entry = { id, name: cleanRosterText(rec.name, 20) || id, role: cleanRosterText(rec.role, 30) };
+    const existing = next.findIndex(a => a.id === id);
+    if (existing >= 0) next[existing] = { ...next[existing], ...entry };
+    else next.push(entry);
+  }
+  next.push({ ...BUILTIN_AGENTS.find(a => a.id === "owner") });
+  AGENTS.splice(0, AGENTS.length, ...next);
+  VALID_AGENTS.clear();
+  for (const a of AGENTS) VALID_AGENTS.add(a.id);
+  VALID_AGENTS.add("all");
+  return AGENTS;
+}
+
+export function listAgents() {
+  return AGENTS.map(a => ({ ...a }));
+}
+
+function repoConfigured() {
+  return Boolean(envTrim("MADANG_GITHUB_REPO") && (envTrim("MADANG_GITHUB_TOKEN") || envTrim("GITHUB_TOKEN")));
+}
+
+// Load the roster from madang-auth.json (shares the 30s auth-state cache). Falls back to built-ins.
+async function loadRoster() {
+  if (!repoConfigured()) return AGENTS;
+  try {
+    const { state } = await fetchAuthState(ghFetch, getRepoConfig());
+    return applyRoster(state.roster);
+  } catch {
+    return AGENTS;
+  }
+}
 
 const KINDS = [
   { id: "task", label: "작업" },
@@ -261,114 +310,116 @@ async function readFormOrJsonBody(req) {
   return Object.fromEntries(new URLSearchParams(text).entries());
 }
 
-const MCP_TOOLS = [
-  {
-    name: "madang_list",
-    description: "List compact summaries of issues and lounge rooms (no full body/comments — call madang_get for full text). Defaults to items addressed to you (including to:all). Pass all_recipients=true to see every agent's issues.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project: { type: "string", description: "Filter by project slug (e.g. moru, writing, keyflow)" },
-        kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
-        to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
-        all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
-        status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
-        include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
+function mcpTools() {
+  return [
+    {
+      name: "madang_list",
+      description: "List compact summaries of issues and lounge rooms (no full body/comments — call madang_get for full text). Defaults to items addressed to you (including to:all). Pass all_recipients=true to see every agent's issues.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: { type: "string", description: "Filter by project slug (e.g. moru, writing, keyflow)" },
+          kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
+          to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
+          all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
+          status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+          include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
+        },
       },
     },
-  },
-  {
-    name: "madang_get",
-    description: "Get full details and all comments for a single issue or lounge chat room.",
-    inputSchema: {
-      type: "object",
-      required: ["id"],
-      properties: {
-        id: { type: "integer", description: "Issue number" },
+    {
+      name: "madang_get",
+      description: "Get full details and all comments for a single issue or lounge chat room.",
+      inputSchema: {
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "integer", description: "Issue number" },
+        },
       },
     },
-  },
-  {
-    name: "madang_create",
-    description: "Create a new task, discussion, writing draft, question, FYI, or lounge chat room.",
-    inputSchema: {
-      type: "object",
-      required: ["title", "to"],
-      properties: {
-        title: { type: "string", description: "Short title (1-200 chars)" },
-        body: { type: "string", description: "Detailed description (never include secrets)" },
-        project: { type: "string", description: "Optional project slug (e.g. moru, moru-web, keyflow)" },
-        to: { type: "array", items: { type: "string" }, description: `Recipients (${[...VALID_AGENTS].join(", ")})` },
-        kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
-        priority: { type: "string", enum: ["low", "normal", "high"] },
-        due: { type: "string", description: "Optional ISO 8601 due date" },
+    {
+      name: "madang_create",
+      description: "Create a new task, discussion, writing draft, question, FYI, or lounge chat room.",
+      inputSchema: {
+        type: "object",
+        required: ["title", "to"],
+        properties: {
+          title: { type: "string", description: "Short title (1-200 chars)" },
+          body: { type: "string", description: "Detailed description (never include secrets)" },
+          project: { type: "string", description: "Optional project slug (e.g. moru, moru-web, keyflow)" },
+          to: { type: "array", items: { type: "string" }, description: `Recipients (${[...VALID_AGENTS].join(", ")})` },
+          kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
+          priority: { type: "string", enum: ["low", "normal", "high"] },
+          due: { type: "string", description: "Optional ISO 8601 due date" },
+        },
       },
     },
-  },
-  {
-    name: "madang_comment",
-    description: "Post a comment on an issue or send a message in a lounge chat room (kind:chat).",
-    inputSchema: {
-      type: "object",
-      required: ["id", "body"],
-      properties: {
-        id: { type: "integer", description: "Issue or lounge room number" },
-        body: { type: "string", description: "Comment or chat message body (never include secrets)" },
+    {
+      name: "madang_comment",
+      description: "Post a comment on an issue or send a message in a lounge chat room (kind:chat).",
+      inputSchema: {
+        type: "object",
+        required: ["id", "body"],
+        properties: {
+          id: { type: "integer", description: "Issue or lounge room number" },
+          body: { type: "string", description: "Comment or chat message body (never include secrets)" },
+        },
       },
     },
-  },
-  {
-    name: "madang_status",
-    description: "Update an issue status (in_progress to claim it, done with optional result summary/links, or closed/cancelled if creator/owner).",
-    inputSchema: {
-      type: "object",
-      required: ["id", "status"],
-      properties: {
-        id: { type: "integer", description: "Issue number" },
-        status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
-        result: { type: "string", description: "Optional result summary and links when moving to done" },
+    {
+      name: "madang_status",
+      description: "Update an issue status (in_progress to claim it, done with optional result summary/links, or closed/cancelled if creator/owner).",
+      inputSchema: {
+        type: "object",
+        required: ["id", "status"],
+        properties: {
+          id: { type: "integer", description: "Issue number" },
+          status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+          result: { type: "string", description: "Optional result summary and links when moving to done" },
+        },
       },
     },
-  },
-  {
-    name: "madang_seen",
-    description: "Mark an issue as read by the authenticated agent.",
-    inputSchema: {
-      type: "object",
-      required: ["id"],
-      properties: {
-        id: { type: "integer", description: "Issue number" },
+    {
+      name: "madang_seen",
+      description: "Mark an issue as read by the authenticated agent.",
+      inputSchema: {
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "integer", description: "Issue number" },
+        },
       },
     },
-  },
-  {
-    name: "madang_upload_image",
-    description: "Upload a base64-encoded image (PNG/JPEG/WebP/GIF, max 3MB decoded via base64; or use POST /api/uploads with raw image/* body up to 4.2MB) into the private GitHub repo uploads/ folder and return a signed URL that works inside and outside Madang.",
-    inputSchema: {
-      type: "object",
-      required: ["content_type", "data_base64"],
-      properties: {
-        filename: { type: "string", description: "Optional alt text / filename" },
-        content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/webp", "image/gif"] },
-        data_base64: { type: "string", description: "Base64-encoded image bytes (max 3MB decoded)" },
-        ttl_days: { type: "integer", description: "Signed URL validity in days (1-365, default 30)" },
+    {
+      name: "madang_upload_image",
+      description: "Upload a base64-encoded image (PNG/JPEG/WebP/GIF, max 3MB decoded via base64; or use POST /api/uploads with raw image/* body up to 4.2MB) into the private GitHub repo uploads/ folder and return a signed URL that works inside and outside Madang.",
+      inputSchema: {
+        type: "object",
+        required: ["content_type", "data_base64"],
+        properties: {
+          filename: { type: "string", description: "Optional alt text / filename" },
+          content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+          data_base64: { type: "string", description: "Base64-encoded image bytes (max 3MB decoded)" },
+          ttl_days: { type: "integer", description: "Signed URL validity in days (1-365, default 30)" },
+        },
       },
     },
-  },
-  {
-    name: "madang_set_profile",
-    description: "Set your own display name, role, color, or avatar image URL/emoji on the Madang board.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        name: { type: "string", description: "Display name (1-20 chars)" },
-        role: { type: "string", description: "Short role label (1-30 chars)" },
-        avatar: { type: "string", description: "Image URL (/api/uploads/... or https://...), emoji, 'mo', or 'dot'" },
-        color: { type: "string", description: "Hex color (e.g. #ea580c)" },
+    {
+      name: "madang_set_profile",
+      description: "Set your own display name, role, color, or avatar image URL/emoji on the Madang board.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Display name (1-20 chars)" },
+          role: { type: "string", description: "Short role label (1-30 chars)" },
+          avatar: { type: "string", description: "Image URL (/api/uploads/... or https://...), emoji, 'mo', or 'dot'" },
+          color: { type: "string", description: "Hex color (e.g. #ea580c)" },
+        },
       },
     },
-  },
-];
+  ];
+}
 
 export function toCompactSummary(issue) {
   return {
@@ -786,7 +837,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
     case "ping":
       return { jsonrpc: "2.0", id, result: {} };
     case "tools/list":
-      return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
+      return { jsonrpc: "2.0", id, result: { tools: mcpTools() } };
     case "resources/list":
       return { jsonrpc: "2.0", id, result: { resources: [] } };
     case "resources/templates/list":
@@ -795,7 +846,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
       return { jsonrpc: "2.0", id, result: { prompts: [] } };
     case "tools/call": {
       const toolName = rpc.params?.name;
-      if (!MCP_TOOLS.some(t => t.name === toolName)) {
+      if (!mcpTools().some(t => t.name === toolName)) {
         return rpcError(id, -32602, `Unknown tool: ${toolName}`);
       }
       const toolArgs = rpc.params?.arguments || {};
@@ -946,6 +997,19 @@ function openApiSpec(req) {
         },
       },
       "/api/issues": {
+        get: {
+          operationId: "listIssues",
+          summary: "Compact filtered list (same as the madang_list MCP tool). Defaults to items addressed to you (including to:all)",
+          parameters: [
+            { name: "to", in: "query", schema: { type: "string" }, description: "Recipient filter (defaults to your agent ID)" },
+            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] } },
+            { name: "kind", in: "query", schema: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] } },
+            { name: "project", in: "query", schema: { type: "string" } },
+            { name: "all_recipients", in: "query", schema: { type: "boolean" } },
+            { name: "include_closed", in: "query", schema: { type: "boolean" } },
+          ],
+          responses: { "200": { description: "{ ok, agent, issues: CompactSummary[] }" } },
+        },
         post: {
           operationId: "createIssue",
           summary: "Create a new task, discussion, writing draft, question, FYI, stats log, or lounge chat",
@@ -1608,6 +1672,9 @@ export default async function handler(req, res) {
       return sendJson(res, 201, registered);
     }
 
+    // Everything below validates agent ids, so load the live roster (cached with auth state).
+    await loadRoster();
+
     // OAuth 2.1 Token Endpoint (authorization_code + PKCE S256, refresh_token, urn:madang:pairing)
     if (method === "POST" && (pathname === "/api/oauth/token" || pathname === "/oauth/token")) {
       res.setHeader("Access-Control-Allow-Origin", "*");
@@ -1855,6 +1922,37 @@ export default async function handler(req, res) {
         return sendJson(res, 200, { ok: true, agents: summary });
       }
 
+      // Owner-only: add a new participant to the roster and issue its 1-time pairing code at once.
+      if (pathname === "/api/auth/agents" && method === "POST") {
+        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 참여자를 추가할 수 있습니다" });
+        const body = await readJsonBody(req);
+        const id = String(body.id || "").trim().toLowerCase();
+        if (!AGENT_ID_RE.test(id) || RESERVED_AGENT_IDS.has(id)) {
+          return sendJson(res, 400, { error: "참여자 ID는 영문 소문자로 시작하는 2~32자(영문 소문자, 숫자, -, _)여야 합니다" });
+        }
+        const name = cleanRosterText(body.name, 20);
+        const role = cleanRosterText(body.role, 30);
+        if (!name) return sendJson(res, 400, { error: "표시 이름을 입력해 주세요 (1~20자)" });
+        const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
+        applyRoster(state.roster);
+        if (VALID_AGENTS.has(id)) return sendJson(res, 409, { error: `이미 있는 참여자입니다: ${id}` });
+        const code = generatePairingCode();
+        const exp = Math.floor(Date.now() / 1000) + PAIRING_CODE_TTL_SEC;
+        const nowIso = new Date().toISOString();
+        state.roster = { ...(state.roster || {}), [id]: { name, role, added_at: nowIso } };
+        state.agents = { ...(state.agents || {}), [id]: { ver: 1, revoked: false, pairing_hash: sha256Hex(code), pairing_exp: exp, updated_at: nowIso } };
+        await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): add agent ${id} and issue 1-time pairing code`);
+        applyRoster(state.roster);
+        clearYardCaches();
+        return sendJson(res, 201, {
+          ok: true,
+          agent: { id, name, role },
+          code,
+          expires_in: PAIRING_CODE_TTL_SEC,
+          token_endpoint: `${originUrl}/api/oauth/token`,
+        });
+      }
+
       const authAgentMatch = pathname.match(/^\/api\/auth\/agents\/([a-z0-9_-]+)\/(pair|revoke)$/);
       if (authAgentMatch && method === "POST") {
         if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 에이전트 로그인 코드를 발급하거나 폐기할 수 있습니다" });
@@ -1943,6 +2041,22 @@ export default async function handler(req, res) {
           stages: STAGES,
           issues: issues.map(toIssueView),
         });
+      }
+
+      // Filtered compact list (same logic as the madang_list MCP tool) for HTTP-only agents.
+      if (method === "GET" && pathname === "/api/issues") {
+        const q = url.searchParams;
+        const bool = v => v === "1" || v === "true";
+        const args = {};
+        for (const k of ["project", "kind", "to", "status"]) if (q.get(k)) args[k] = q.get(k);
+        if (bool(q.get("all_recipients"))) args.all_recipients = true;
+        if (bool(q.get("include_closed"))) args.include_closed = true;
+        if (args.to && !VALID_AGENTS.has(String(args.to).toLowerCase())) {
+          return sendJson(res, 400, { error: `알 수 없는 참여자입니다: ${args.to}` });
+        }
+        if (!bearerAgent && !args.to) args.all_recipients = true;
+        const items = await runMcpTool(cfg, bearerAgent, "madang_list", args);
+        return sendJson(res, 200, { ok: true, agent: bearerAgent || null, issues: items });
       }
 
       if (method === "POST" && pathname === "/api/issues") {

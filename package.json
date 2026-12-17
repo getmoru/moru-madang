@@ -7,6 +7,6 @@
     "node": ">=20"
   },
   "scripts": {
-    "test:vercel": "node --test tests/vercel_api.test.mjs"
+    "test:vercel": "node --test tests/vercel_api.test.mjs tests/vercel_roster.test.mjs"
   }
 }
