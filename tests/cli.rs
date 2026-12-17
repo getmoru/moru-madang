@@ -95,3 +95,31 @@ fn redesigned_commands_work() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn agents_added_to_the_roster_can_be_used_without_code_changes() {
+    let dir = std::env::temp_dir().join(format!("moru-madang-cli-roster-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 명단에 없으면 오타로 보고 거절한다
+    let (ok, out) = madang(&dir, &["leave", "-t", "피클에게", "-f", "owner", "-r", "pickle"]);
+    assert!(!ok && out.contains("알 수 없는 참여자 'pickle'"), "{out}");
+
+    // 로컬 모드: roster.json에 넣으면 바로 쓸 수 있다
+    std::fs::write(
+        dir.join("roster.json"),
+        r#"{"roster":{"pickle":{"name":"피클","role":"HTTP API","added_at":1}}}"#,
+    )
+    .unwrap();
+    let (ok, out) = madang(&dir, &["leave", "-t", "피클에게", "-f", "owner", "-r", "pickle"]);
+    assert!(ok && out.contains("owner -> pickle"), "{out}");
+    let (ok, out) = madang(&dir, &["heat", "1", "-f", "pickle"]);
+    assert!(ok, "{out}");
+    let (ok, out) = madang(&dir, &["list", "--to", "pickle"]);
+    assert!(ok && out.contains("담당:pickle"), "{out}");
+    let (ok, out) = madang(&dir, &["note", "1", "-f", "pikle", "-b", "오타"]);
+    assert!(!ok && out.contains("가능한 값") && out.contains("pickle"), "{out}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

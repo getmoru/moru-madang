@@ -291,7 +291,11 @@ fn due_strings_parse() {
 fn parsing_agents_kinds_priorities_and_statuses() {
     assert_eq!("Muse".parse::<Agent>().unwrap(), Agent::Muse);
     assert_eq!("all".parse::<Agent>().unwrap(), Agent::All);
-    assert!("claude".parse::<Agent>().is_err());
+    // 형식만 맞으면 읽을 수는 있지만(서버 데이터용), 명단에 없으면 사람이 적은 값으로는 거절한다
+    assert!("claude".parse::<Agent>().is_ok());
+    assert!(Agent::parse_known("claude").is_err());
+    assert!("Bad ID!".parse::<Agent>().is_err());
+    assert!("x".parse::<Agent>().is_err());
     assert_eq!("question".parse::<Kind>().unwrap(), Kind::Question);
     assert_eq!("high".parse::<Priority>().unwrap(), Priority::High);
     assert_eq!("in-progress".parse::<Status>().unwrap(), Status::InProgress);

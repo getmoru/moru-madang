@@ -74,4 +74,7 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
 ## 참고
 
 - 기본 참여자(mochi, muse, duet, bird, moru, geuli, owner)는 코드의 기본값으로 남아 있어서 따로 옮길 데이터가 없습니다. `roster`에 같은 ID로 이름·역할을 넣으면 덮어씁니다.
-- 로컬 Rust CLI(`madang`, `madang-yard`)는 아직 고정 명단을 씁니다. 운영(Vercel) 서버만 동적 명단을 읽습니다.
+- 로컬 Rust CLI(`madang`, `madang-yard`)도 같은 명단을 읽습니다. `--repo`로 데이터 저장소를 쓰면 `madang-auth.json`의 `roster`를 읽어서 웹에서 추가한 참여자를 바로 `-f`/`--to`에 쓸 수 있습니다 (`madang-yard`는 1분마다 다시 읽음).
+  - 서버를 못 읽으면(오프라인 등) 마지막으로 읽은 명단(`~/.cache/moru-madang/roster-<저장소>.json`, `MADANG_ROSTER_CACHE`로 위치 변경)을 쓰고, 그것도 없으면 기본 참여자만 씁니다. 이때 경고를 한 줄 보여 줍니다. 캐시에는 ID·이름·역할만 저장합니다.
+  - 로컬 모드(`--repo` 없이)는 데이터 디렉터리의 `roster.json`(`{"roster": {"pickle": {"name": "피클", "role": "..."}}}`)을 읽습니다.
+  - 명단에 없는 ID를 `-f`/`--to`에 적으면 오타로 보고 가능한 값을 알려 줍니다. 저장소에 이미 있는 일감은 명단과 상관없이 그대로 읽습니다.

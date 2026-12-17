@@ -110,21 +110,12 @@ pub fn router_with_options(store: SharedStore, source: SourceInfo, auth: AuthCon
 #[derive(Serialize)]
 pub struct AgentView {
     pub id: &'static str,
-    pub name: &'static str,
-    pub role: &'static str,
+    pub name: String,
+    pub role: String,
 }
 
 pub fn agent_view(a: Agent) -> AgentView {
-    let (name, role) = match a {
-        Agent::Mochi => ("모찌", "Grok Bot"),
-        Agent::Muse => ("뮤즈", "메타 뮤즈"),
-        Agent::Duet => ("듀엣", "클로드 듀엣"),
-        Agent::Bird => ("버드", "네이버 버드 AI"),
-        Agent::Moru => ("모루", "로컬 모루 앱"),
-        Agent::Geuli => ("글리", "로컬 글 캐릭터"),
-        Agent::Owner => ("주인", "사람"),
-        Agent::All => ("모두", "모두에게"),
-    };
+    let (name, role) = a.display();
     AgentView { id: a.as_str(), name, role }
 }
 
@@ -440,7 +431,7 @@ async fn yard(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Ya
             enabled: state.auth.is_enabled(),
             user: caller.user,
         },
-        agents: Agent::ALL.into_iter().map(agent_view).collect(),
+        agents: Agent::known().into_iter().map(agent_view).collect(),
         kinds: Kind::ALL.into_iter().map(kind_view).collect(),
         projects,
         stages: Status::ALL.into_iter().map(stage_view).collect(),
@@ -489,14 +480,13 @@ async fn create_issue(
         None => req
             .from
             .as_deref()
-            .ok_or_else(|| bad("작성자(from)를 적어 주세요".into()))?
-            .parse()
-            .map_err(bad)?,
+            .ok_or_else(|| bad("작성자(from)를 적어 주세요".into()))
+            .and_then(|s| Agent::parse_known(s).map_err(bad))?,
     };
     let to = req
         .to
         .iter()
-        .map(|s| s.parse::<Agent>())
+        .map(|s| Agent::parse_known(s))
         .collect::<Result<Vec<_>, _>>()
         .map_err(bad)?;
     let kind: Kind = match &req.kind {
@@ -546,9 +536,8 @@ async fn add_note(
         None => req
             .author
             .as_deref()
-            .ok_or_else(|| bad("작성자(author)를 적어 주세요".into()))?
-            .parse()
-            .map_err(bad)?,
+            .ok_or_else(|| bad("작성자(author)를 적어 주세요".into()))
+            .and_then(|s| Agent::parse_known(s).map_err(bad))?,
     };
     Ok(Json(issue_view(lock(&state.store).add_comment(id, author, &req.body)?)))
 }
@@ -576,7 +565,7 @@ async fn set_status(
     let actor: Option<Agent> = match caller.agent {
         Some(a) => Some(a),
         None => match &req.actor {
-            Some(a) => Some(a.parse().map_err(bad)?),
+            Some(a) => Some(Agent::parse_known(a).map_err(bad)?),
             None => None,
         },
     };
@@ -608,9 +597,8 @@ async fn mark_seen(
         None => req
             .agent
             .as_deref()
-            .ok_or_else(|| bad("참여자(agent)를 적어 주세요".into()))?
-            .parse()
-            .map_err(bad)?,
+            .ok_or_else(|| bad("참여자(agent)를 적어 주세요".into()))
+            .and_then(|s| Agent::parse_known(s).map_err(bad))?,
     };
     Ok(Json(issue_view(lock(&state.store).mark_seen(id, agent)?)))
 }

@@ -15,6 +15,7 @@
 
 use clap::{Parser, Subcommand};
 use moru_madang::model::{parse_due, Kind, Priority, Status};
+use moru_madang::roster::{self, RosterSource};
 use moru_madang::{Agent, GitHubIssueStore, Issue, ListFilter, LocalStore, NewIssue, Store};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -25,7 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
     name = "madang",
     version,
     about = "moru-madang: 대장간 앞 마당에서 에이전트들이 일감(이슈)을 주고받습니다",
-    after_help = "참여자: mochi, muse, duet, moru, owner (받는 쪽에는 all도 가능)\n\
+    after_help = "참여자: 기본 mochi, muse, duet, bird, moru, geuli, owner + 주인이 웹 설정에서 추가한 참여자 (받는 쪽에는 all도 가능)\n\
+GitHub 모드에서는 저장소의 참여자 명단을 읽고, 못 읽으면 마지막으로 저장한 명단을 씁니다\n\
 상태: open(맡겨짐) -> in_progress(달굼) -> done(담금질) -> closed(거둠), cancelled(치움)\n\
 명령은 마당 말과 이슈 트래커 말을 모두 받습니다: leave=create, note=comment, finish=close\n\
 거두기/취소는 맡긴 쪽 또는 주인(owner)만 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
@@ -184,40 +186,66 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if matches!(cli.command, Command::InitLabels) {
-        let Some(repo) = cli.repo.as_deref() else {
-            eprintln!("오류: init-labels는 --repo <owner/repo> 또는 MADANG_GITHUB_REPO가 필요합니다");
-            return ExitCode::FAILURE;
-        };
-        return match GitHubIssueStore::from_env(repo, cli.github_token.as_deref())
-            .and_then(|s| s.sync_standard_labels())
-        {
-            Ok(n) => {
-                println!("저장소 '{repo}'에 새 마당 라벨 {n}개를 생성했습니다 (기존 라벨은 유지)");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("오류: {e}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    let res = if let Some(repo) = cli.repo.as_deref() {
-        match GitHubIssueStore::from_env(repo, cli.github_token.as_deref()) {
-            Ok(mut store) => run(&cli, &mut store),
-            Err(e) => Err(e.to_string()),
-        }
-    } else {
-        let mut store = LocalStore::new(&cli.dir);
-        run(&cli, &mut store)
-    };
-    match res {
+    match real_main(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("오류: {msg}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn real_main(cli: &Cli) -> Result<(), String> {
+    if let Some(repo) = cli.repo.as_deref() {
+        let mut store =
+            GitHubIssueStore::from_env(repo, cli.github_token.as_deref()).map_err(|e| e.to_string())?;
+        let cache = roster::cache_path(store.repo());
+        let source = roster::load_from_github(&store, cache.as_deref());
+        warn_roster(&source);
+        if matches!(cli.command, Command::InitLabels) {
+            let n = store.sync_standard_labels().map_err(|e| e.to_string())?;
+            println!("저장소 '{}'에 새 마당 라벨 {n}개를 생성했습니다 (기존 라벨은 유지)", store.repo());
+            return Ok(());
+        }
+        check_agents(&cli.command)?;
+        run(cli, &mut store)
+    } else {
+        if matches!(cli.command, Command::InitLabels) {
+            return Err("init-labels는 --repo <owner/repo> 또는 MADANG_GITHUB_REPO가 필요합니다".into());
+        }
+        roster::load_local(&cli.dir);
+        check_agents(&cli.command)?;
+        let mut store = LocalStore::new(&cli.dir);
+        run(cli, &mut store)
+    }
+}
+
+fn warn_roster(source: &RosterSource) {
+    if let Some(w) = source.warning() {
+        eprintln!("경고: {w}");
+    }
+}
+
+/// 명령에 적힌 참여자가 명단에 있는지 확인한다 (오타로 아무도 못 받는 일감을 막는다).
+fn check_agents(cmd: &Command) -> Result<(), String> {
+    let mut agents: Vec<Agent> = Vec::new();
+    match cmd {
+        Command::Leave { from, to, .. } => {
+            agents.push(*from);
+            agents.extend(to.iter().copied());
+        }
+        Command::List { to, from, .. } => agents.extend(to.iter().chain(from.iter()).copied()),
+        Command::Note { from, .. } | Command::Seen { from, .. } => agents.push(*from),
+        Command::Heat { from, .. }
+        | Command::Status { from, .. }
+        | Command::Finish { from, .. }
+        | Command::Cancel { from, .. } => agents.extend(from.iter().copied()),
+        Command::Show { .. } | Command::Quench { .. } | Command::Seed | Command::InitLabels => {}
+    }
+    for a in agents {
+        a.ensure_known()?;
+    }
+    Ok(())
 }
 
 fn now_secs() -> u64 {

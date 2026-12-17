@@ -12,30 +12,34 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// 마당에 참여하는 주체. 나중에 늘어나면 여기에 추가한다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Agent {
-    /// 모찌 (Grok Bot)
-    Mochi,
-    /// 메타 뮤즈
-    Muse,
-    /// 클로드 듀엣
-    Duet,
-    /// 네이버 버드 AI
-    Bird,
-    /// 로컬 모루 앱
-    Moru,
-    /// Local editorial character.
-    Geuli,
-    /// 사람(주인)
-    Owner,
-    /// 모두에게. 받는 쪽(`to`)에만 쓴다. 참여자 자체는 아니다.
-    All,
-}
+/// 마당에 참여하는 주체.
+///
+/// 참여자 명단은 코드에 고정되지 않는다. 기본 참여자는 상수로 두고, 주인이 웹에서 추가한
+/// 참여자(데이터 저장소 `madang-auth.json`의 `roster`)는 [`register_roster`]로 실행 중에 더한다.
+/// 내부는 소문자 ID 하나이고, 같은 ID는 같은 `&'static str`로 모아(intern) `Copy`를 유지한다.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Agent(&'static str);
 
+#[allow(non_upper_case_globals)]
 impl Agent {
-    /// Participants, excluding the broadcast recipient `All`.
+    /// 모찌 (Grok Bot)
+    pub const Mochi: Agent = Agent("mochi");
+    /// 메타 뮤즈
+    pub const Muse: Agent = Agent("muse");
+    /// 클로드 듀엣
+    pub const Duet: Agent = Agent("duet");
+    /// 네이버 버드 AI
+    pub const Bird: Agent = Agent("bird");
+    /// 로컬 모루 앱
+    pub const Moru: Agent = Agent("moru");
+    /// Local editorial character.
+    pub const Geuli: Agent = Agent("geuli");
+    /// 사람(주인)
+    pub const Owner: Agent = Agent("owner");
+    /// 모두에게. 받는 쪽(`to`)에만 쓴다. 참여자 자체는 아니다.
+    pub const All: Agent = Agent("all");
+
+    /// 기본 참여자 (`All` 제외). 서버 명단을 못 읽을 때도 항상 쓸 수 있다.
     pub const ALL: [Agent; 7] = [
         Agent::Mochi,
         Agent::Muse,
@@ -47,16 +51,88 @@ impl Agent {
     ];
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Agent::Mochi => "mochi",
-            Agent::Muse => "muse",
-            Agent::Duet => "duet",
-            Agent::Bird => "bird",
-            Agent::Moru => "moru",
-            Agent::Geuli => "geuli",
-            Agent::Owner => "owner",
-            Agent::All => "all",
+        self.0
+    }
+
+    /// 형식만 검사해서 참여자 ID를 만든다. 명단에 없어도 받는다 (데이터를 읽을 때 쓴다).
+    ///
+    /// 규칙은 서버와 같다: 영문 소문자로 시작하는 2~32자, 소문자·숫자·`_`·`-`.
+    pub fn from_id(s: &str) -> Result<Agent, String> {
+        let id = s.trim().to_ascii_lowercase();
+        if !is_valid_agent_id(&id) {
+            return Err(format!(
+                "참여자 ID '{}' 형식이 올바르지 않습니다 (영문 소문자로 시작하는 2~32자, 소문자·숫자·_·-). 가능한 값: {}",
+                s.trim(),
+                known_ids_text()
+            ));
         }
+        Ok(Agent(intern(&id)))
+    }
+
+    /// 지금 알고 있는 참여자 명단 (`All` 제외). 기본 참여자(owner 제외), 추가된 참여자, owner 순.
+    pub fn known() -> Vec<Agent> {
+        let reg = registry().read().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<Agent> = Agent::ALL
+            .into_iter()
+            .filter(|a| *a != Agent::Owner && !reg.removed.contains(&a.0))
+            .collect();
+        for e in &reg.extra {
+            let a = Agent(e.id);
+            if !out.contains(&a) && a != Agent::Owner {
+                out.push(a);
+            }
+        }
+        out.push(Agent::Owner);
+        out
+    }
+
+    /// 명단(또는 `all`)에 있는 참여자인지.
+    pub fn is_known(self) -> bool {
+        self == Agent::All || Agent::known().contains(&self)
+    }
+
+    /// 명단에 없으면 가능한 값을 알려 주는 오류. 사람이 입력한 값을 확인할 때 쓴다.
+    pub fn ensure_known(self) -> Result<Agent, String> {
+        if self.is_known() {
+            Ok(self)
+        } else {
+            Err(format!(
+                "알 수 없는 참여자 '{}' (가능한 값: {})",
+                self.0,
+                known_ids_text()
+            ))
+        }
+    }
+
+    /// 사람이 적은 값을 읽는다: 형식 검사 후 명단에 있는지까지 확인한다.
+    pub fn parse_known(s: &str) -> Result<Agent, String> {
+        Agent::from_id(s)?.ensure_known()
+    }
+
+    /// 화면에 보일 이름과 역할. 명단에 이름이 있으면 그것을, 없으면 ID를 쓴다.
+    pub fn display(self) -> (String, String) {
+        let reg = registry().read().unwrap_or_else(|p| p.into_inner());
+        if let Some(e) = reg.extra.iter().find(|e| e.id == self.0) {
+            return (e.name.clone(), e.role.clone());
+        }
+        let (name, role) = match self {
+            Agent::Mochi => ("모찌", "Grok Bot"),
+            Agent::Muse => ("뮤즈", "메타 뮤즈"),
+            Agent::Duet => ("듀엣", "클로드 듀엣"),
+            Agent::Bird => ("버드", "네이버 버드 AI"),
+            Agent::Moru => ("모루", "로컬 모루 앱"),
+            Agent::Geuli => ("글리", "로컬 글 캐릭터"),
+            Agent::Owner => ("주인", "사람"),
+            Agent::All => ("모두", "모두에게"),
+            other => (other.0, ""),
+        };
+        (name.to_string(), role.to_string())
+    }
+}
+
+impl fmt::Debug for Agent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Agent({})", self.0)
     }
 }
 
@@ -70,20 +146,156 @@ impl FromStr for Agent {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "mochi" => Ok(Agent::Mochi),
-            "muse" => Ok(Agent::Muse),
-            "duet" => Ok(Agent::Duet),
-            "bird" => Ok(Agent::Bird),
-            "moru" => Ok(Agent::Moru),
-            "geuli" => Ok(Agent::Geuli),
-            "owner" => Ok(Agent::Owner),
-            "all" => Ok(Agent::All),
-            other => Err(format!(
-                "알 수 없는 참여자 '{other}' (가능한 값: mochi, muse, duet, bird, moru, geuli, owner, all)"
-            )),
+        Agent::from_id(s)
+    }
+}
+
+impl Serialize for Agent {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Agent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Agent::from_id(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+/// 서버 규칙과 같은 참여자 ID 형식: `^[a-z][a-z0-9_-]{1,31}$`.
+pub fn is_valid_agent_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (2..=32).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+}
+
+/// 주인이 추가한 참여자 하나 (`madang-auth.json`의 `roster` 항목).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub added_at: u64,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// `madang-auth.json` 같은 JSON에서 `roster`를 읽는다. 서버와 같은 순서(추가한 때 순)로 돌려준다.
+///
+/// 형식이 틀린 ID, `owner`/`all`의 삭제 표시는 건너뛴다. `roster`가 없으면 빈 목록.
+pub fn parse_roster_json(raw: &str) -> Result<Vec<RosterEntry>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("참여자 명단을 읽지 못했습니다: {e}"))?;
+    let Some(map) = v.get("roster").and_then(|r| r.as_object()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (id, entry) in map {
+        let id = id.trim().to_ascii_lowercase();
+        if !is_valid_agent_id(&id) || id == "all" {
+            continue;
+        }
+        let text = |k: &str, max: usize| -> String {
+            entry
+                .get(k)
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().chars().take(max).collect())
+                .unwrap_or_default()
+        };
+        let removed = entry.get("removed").and_then(|x| x.as_bool()).unwrap_or(false);
+        if removed && id == "owner" {
+            continue;
+        }
+        let name = text("name", 20);
+        out.push(RosterEntry {
+            name: if name.is_empty() { id.clone() } else { name },
+            role: text("role", 30),
+            added_at: entry.get("added_at").and_then(|x| x.as_u64()).unwrap_or(0),
+            removed,
+            id,
+        });
+    }
+    out.sort_by(|a, b| a.added_at.cmp(&b.added_at).then(a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+/// 서버(또는 캐시)에서 읽은 명단을 더한다. 이전에 더한 명단은 바꾼다. 기본 참여자는 항상 남는다.
+///
+/// 기본 참여자와 같은 ID는 이름·역할만 덮어쓴다. `removed: true`인 기본 참여자는 명단에서 뺀다.
+pub fn register_roster(entries: &[RosterEntry]) {
+    let mut extra = Vec::new();
+    let mut removed = Vec::new();
+    for e in entries {
+        let id = e.id.trim().to_ascii_lowercase();
+        if !is_valid_agent_id(&id) || id == "all" {
+            continue;
+        }
+        let id = intern(&id);
+        if e.removed {
+            if id != "owner" {
+                removed.push(id);
+            }
+            continue;
+        }
+        extra.push(Registered {
+            id,
+            name: if e.name.trim().is_empty() { id.to_string() } else { e.name.trim().to_string() },
+            role: e.role.trim().to_string(),
+        });
+    }
+    let mut reg = registry().write().unwrap_or_else(|p| p.into_inner());
+    reg.extra = extra;
+    reg.removed = removed;
+}
+
+fn known_ids_text() -> String {
+    let mut ids: Vec<&str> = Agent::known().into_iter().map(|a| a.0).collect();
+    ids.push("all");
+    ids.join(", ")
+}
+
+struct Registered {
+    id: &'static str,
+    name: String,
+    role: String,
+}
+
+#[derive(Default)]
+struct Registry {
+    extra: Vec<Registered>,
+    removed: Vec<&'static str>,
+}
+
+fn registry() -> &'static std::sync::RwLock<Registry> {
+    static REG: std::sync::OnceLock<std::sync::RwLock<Registry>> = std::sync::OnceLock::new();
+    REG.get_or_init(|| std::sync::RwLock::new(Registry::default()))
+}
+
+/// 같은 ID를 한 번만 `'static`으로 만든다. 기본 참여자는 상수를 그대로 쓴다.
+fn intern(id: &str) -> &'static str {
+    for a in Agent::ALL.into_iter().chain([Agent::All]) {
+        if a.0 == id {
+            return a.0;
         }
     }
+    static POOL: std::sync::OnceLock<std::sync::Mutex<Vec<&'static str>>> =
+        std::sync::OnceLock::new();
+    let mut pool = POOL
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(s) = pool.iter().find(|s| **s == id) {
+        return s;
+    }
+    let leaked: &'static str = Box::leak(id.to_string().into_boxed_str());
+    pool.push(leaked);
+    leaked
 }
 
 /// GitHub 로그인으로 참여자를 알아보는 표.

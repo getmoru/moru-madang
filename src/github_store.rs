@@ -10,7 +10,8 @@
 
 use crate::model::{
     agent_for_github_login, normalize_recipients, parse_due, validate_body, validate_project,
-    validate_title, Agent, Comment, Issue, Kind, NewIssue, Priority, Status,
+    validate_title, parse_roster_json, Agent, Comment, Issue, Kind, NewIssue, Priority,
+    RosterEntry, Status,
 };
 use crate::store::{require_closer, ListFilter, Result, Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -127,10 +128,30 @@ impl GitHubIssueStore {
         &self.repo
     }
 
+    /// 주인이 웹에서 추가한 참여자 명단을 읽는다 (`madang-auth.json`의 `roster`만).
+    ///
+    /// 서버(Vercel)와 같은 파일을 읽으므로 웹에서 추가하면 CLI에도 바로 보인다.
+    /// 파일이 없으면 빈 명단이다. 다른 인증 정보는 읽어도 쓰거나 저장하지 않는다.
+    pub fn fetch_roster(&self) -> Result<Vec<RosterEntry>> {
+        let resp = match self
+            .request("GET", "/contents/madang-auth.json")
+            .set("Accept", "application/vnd.github.raw+json")
+            .call()
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(404, _)) => return Ok(Vec::new()),
+            Err(e) => return Err(self.map_ureq_err(e, None)),
+        };
+        let raw = resp
+            .into_string()
+            .map_err(|e| StoreError::Remote(format!("참여자 명단을 받지 못했습니다: {e}")))?;
+        parse_roster_json(&raw).map_err(StoreError::Remote)
+    }
+
     /// 표준 마당 라벨(`from:*`, `to:*`, `kind:*`, `priority:*`, `status:*`)을 저장소에 생성한다.
     pub fn sync_standard_labels(&self) -> Result<usize> {
         let mut labels = Vec::new();
-        for a in Agent::ALL {
+        for a in Agent::known() {
             labels.push(format!("from:{a}"));
             labels.push(format!("to:{a}"));
             labels.push(format!("claimed:{a}"));

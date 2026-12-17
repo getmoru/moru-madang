@@ -13,18 +13,20 @@
 //!
 //! - [`model`]: 참여자, 상태, 종류, 우선순위, 이슈, 댓글과 검증
 //! - [`store`]: 저장소 트레이트와 로컬 JSON 구현 (잠금 파일로 동시 쓰기 방지)
+//! - [`roster`]: 참여자 명단 불러오기 (서버 → 캐시 → 기본 명단)
 //! - [`seed`]: 처음 열 때 쓰는 예시 일감
 //! - [`web`]: 마당을 웹으로 보여 주는 HTTP 서버 (axum)
 
 pub mod github_store;
 pub mod model;
+pub mod roster;
 pub mod seed;
 pub mod store;
 pub mod web;
 
 pub use github_store::{resolve_github_token, validate_repo, GitHubIssueStore};
 pub use model::{
-    agent_for_github_login, parse_due, validate_project, Agent, Comment, Issue, Kind, NewIssue,
-    Priority, Status,
+    agent_for_github_login, parse_due, register_roster, validate_project, Agent, Comment, Issue,
+    Kind, NewIssue, Priority, RosterEntry, Status,
 };
 pub use store::{ListFilter, LocalStore, Store, StoreError};

@@ -9,7 +9,7 @@
 use clap::Parser;
 use moru_madang::web::auth::{parse_agent_tokens, AuthConfig, GitHubOAuthConfig};
 use moru_madang::web::{self, SourceInfo};
-use moru_madang::{seed, GitHubIssueStore, LocalStore};
+use moru_madang::{roster, seed, GitHubIssueStore, LocalStore};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -58,6 +58,16 @@ async fn main() -> std::process::ExitCode {
         match GitHubIssueStore::from_env(repo, args.github_token.as_deref()) {
             Ok(store) => {
                 let normalized = store.repo().to_string();
+                // 참여자 명단: 서버에서 읽고(못 읽으면 캐시), 주인이 웹에서 추가하면 1분 안에 반영
+                let cache = roster::cache_path(&normalized);
+                if let Some(w) = roster::load_from_github(&store, cache.as_deref()).warning() {
+                    eprintln!("경고: {w}");
+                }
+                let refresher = store.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    let _ = roster::load_from_github(&refresher, cache.as_deref());
+                });
                 let source = SourceInfo {
                     kind: "github".into(),
                     label: normalized.clone(),
@@ -72,6 +82,7 @@ async fn main() -> std::process::ExitCode {
             }
         }
     } else {
+        roster::load_local(&args.dir);
         let mut store = LocalStore::new(&args.dir);
         if args.seed {
             match seed::seed_if_empty(&mut store) {
