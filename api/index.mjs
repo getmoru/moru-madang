@@ -1562,7 +1562,7 @@ export default async function handler(req, res) {
   const rewritten = url.searchParams.get("__path");
   const pathname = rewritten ? (rewritten.startsWith("/") ? rewritten : `/${rewritten}`) : url.pathname;
   const method = (req.method || "GET").toUpperCase();
-  const auth = getAuthConfig();
+  let auth;
 
   try {
     // Public static assets & login routes
@@ -1574,6 +1574,10 @@ export default async function handler(req, res) {
     if (method === "GET" && pathname === "/assets/mo.png") return serveAsset(res, "mo.png", "image/png");
     if (method === "GET" && pathname === "/assets/yard.css") return serveAsset(res, "yard.css", "text/css; charset=utf-8");
     if (method === "GET" && pathname === "/assets/yard.js") return serveAsset(res, "yard.js", "text/javascript; charset=utf-8");
+
+    // Read the auth config only after the public assets, and inside the try, so a
+    // missing secret answers with a JSON 500 instead of crashing the function.
+    auth = getAuthConfig();
 
     if (method === "GET" && pathname === "/login") {
       if (!auth.enabled || currentUser(req, auth)) return sendRedirect(res, "/");
