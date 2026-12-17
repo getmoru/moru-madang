@@ -747,7 +747,7 @@ function renderAgents() {
   const cards = rows.map(r => {
     const a = agentInfo(r.id);
     return `
-      <article class="agent-card is-${r.presence}">
+      <article class="agent-card is-${r.presence}" data-edit-agent="${esc(r.id)}" role="button" tabindex="0" title="눌러서 이름·이미지·색 바꾸기" aria-label="${esc(a.name)} 편집">
         <div class="agent-card-head">
           ${agentCircle(r.id)}
           <div class="agent-card-title">
@@ -755,6 +755,7 @@ function renderAgents() {
             <small>${esc(a.role || "역할 미지정")} · @${esc(r.id)}</small>
           </div>
           <span class="presence-pill is-${r.presence}"><i></i>${PRESENCE_LABELS[r.presence]}</span>
+          <span class="agent-edit-hint" aria-hidden="true">편집</span>
         </div>
         <dl class="agent-stats">
           <div><dt>마지막 활동</dt><dd>${r.last ? `${ago(r.last)}<small>${esc(when(r.last))}</small>` : "-"}</dd></div>
@@ -767,7 +768,12 @@ function renderAgents() {
   $("#agents").innerHTML = `
     <div class="agents-banner">
       <h2>연결된 에이전트 <span>${rows.length}명 · 지금 활동 중 ${live}명</span></h2>
-      <p>마당에 남은 작성·담당·댓글 기록으로 추정한 상태예요. 1시간 이내면 '활동 중', 24시간 이내면 '최근 활동'으로 봐요.</p>
+      <p>마당에 남은 작성·담당·댓글 기록으로 추정한 상태예요. 1시간 이내면 '활동 중', 24시간 이내면 '최근 활동'으로 봐요. 카드를 누르면 이름·이미지·색을 바로 바꿀 수 있어요.</p>
+      <div class="agents-actions">
+        <button type="button" class="btn-primary" data-add-agent><span aria-hidden="true">+</span> 참여 키 발급</button>
+        <span class="agents-actions-note">새 에이전트는 이 키로 처음 연결할 때 자기 ID·이름·이미지를 정해요. 키는 24시간 동안 한 번만 쓸 수 있어요.</span>
+      </div>
+      <div class="agent-pair-out agents-key-out" data-add-agent-out hidden></div>
     </div>
     <div class="agents-grid">${cards || `<p class="empty-col">참여자가 없어요.</p>`}</div>`;
 }
@@ -1246,113 +1252,132 @@ function avatarPickerRow(fieldName, currentVal, presets) {
     </div>`;
 }
 
-function openSettings() {
+// Each item is edited where it appears: tap the brand in the top bar, or a participant's card on the
+// 에이전트 tab. There is no separate settings screen. `editTarget` is "brand" or an agent id.
+let editTarget = null;
+
+function agentDefaults(id) {
+  const base = (state.yard && state.yard.agents.find(a => a.id === id)) || { id, name: id, role: "" };
+  return { name: base.name, role: base.role || "", avatar: id === "moru" ? "mo" : "dot", color: AGENT_COLOR[id] || "#71717a" };
+}
+
+function openEditor(target) {
   if (!state.yard) return;
-  const brandAva = prefs.brandAvatar || "mo";
-  const brandSection = `
-    <div class="settings-agent-card">
-      <div class="settings-agent-head">마당(제품) 브랜드</div>
+  editTarget = target;
+  let title;
+  let body;
+  if (target === "brand") {
+    const ep = effectivePrefs();
+    const brandAva = ep.brandAvatar || "mo";
+    title = "마당 이름 · 대표 캐릭터";
+    body = `
       <label class="field">
         <span class="field-label">마당 이름</span>
-        <input name="brandName" value="${esc(prefs.brandName || "모루 마당")}" maxlength="40" placeholder="예: 모루 마당, 키플로우 마당">
+        <input name="brandName" value="${esc(ep.brandName || "모루 마당")}" maxlength="40" placeholder="예: 모루 마당, 키플로우 마당">
       </label>
       <div class="field">
         <span class="field-label">대표 캐릭터 · 사진</span>
         <input type="hidden" name="brandAvatar" value="${esc(brandAva)}">
         ${avatarPickerRow("brandAvatar", brandAva, CHAR_PRESETS.filter(v => v !== "dot"))}
-      </div>
-    </div>`;
-
-  const agentCards = state.yard.agents.map(base => {
-    const a = agentInfo(base.id);
-    const authBar = base.id !== "owner" ? `
-        <div class="field" style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px">
-          <span class="field-label">AI 로그인 · 권한 (OAuth 2.1)</span>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-            <button type="button" class="btn-ghost" data-agent-pair="${esc(base.id)}" style="height:28px;padding:0 10px;font-size:12px">🔑 1회용 로그인 코드 발급</button>
-            <button type="button" class="btn-ghost" data-agent-revoke="${esc(base.id)}" style="height:28px;padding:0 10px;font-size:12px;color:#dc2626">🚫 권한 즉시 폐기</button>
-          </div>
-          <div class="agent-pair-out" data-pair-out="${esc(base.id)}" style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
-        </div>` : "";
-    return `
-      <div class="settings-agent-card">
-        <div class="settings-agent-head">${agentIconSmall(a)} <span>${esc(base.id)}</span></div>
-        <div class="field-grid-2">
-          <label class="field">
-            <span class="field-label">표시 이름</span>
-            <input name="name_${esc(base.id)}" value="${esc(a.name)}" maxlength="20">
-          </label>
-          <label class="field">
-            <span class="field-label">역할</span>
-            <input name="role_${esc(base.id)}" value="${esc(a.role)}" maxlength="30">
-          </label>
-        </div>
-        <div class="field">
-          <span class="field-label">캐릭터 · 사진</span>
-          <input type="hidden" name="avatar_${esc(base.id)}" value="${esc(a.avatar)}">
-          ${avatarPickerRow(`avatar_${base.id}`, a.avatar, CHAR_PRESETS)}
-        </div>
-        <div class="field">
-          <span class="field-label">색상</span>
-          <input type="hidden" name="color_${esc(base.id)}" value="${esc(a.color)}">
-          <div class="char-picker">
-            ${COLOR_PRESETS.map(c => `<button type="button" class="char-opt ${a.color === c ? "on" : ""}" data-pick-field="color_${esc(base.id)}" data-pick-val="${c}" style="background:${c}"></button>`).join("")}
-          </div>
-        </div>
-        ${authBar}
       </div>`;
-  }).join("");
-
-  const addAgentCard = `
-    <div class="settings-agent-card" data-add-agent-card>
-      <div class="settings-agent-head">➕ 새 참여자 추가</div>
-      <div style="font-size:12px;color:var(--ink-3)">참여 키를 발급해서 새 에이전트 설정에 넣어 주세요. ID·이름·이미지는 에이전트가 처음 연결할 때 직접 정해요. 키는 24시간 동안 한 번만 쓸 수 있어요.</div>
-      <div style="display:flex;gap:6px;align-items:center">
-        <button type="button" class="btn-ghost" data-add-agent style="height:28px;padding:0 10px;font-size:12px">참여 키 발급</button>
+  } else {
+    const id = target;
+    const a = agentInfo(id);
+    title = `${a.name} 편집`;
+    const authBar = id !== "owner" ? `
+        <div class="field" style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px">
+          <span class="field-label">로그인 · 권한</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn-ghost" data-agent-pair="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px">🔑 다시 로그인할 1회용 코드</button>
+            <button type="button" class="btn-ghost" data-agent-revoke="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px;color:#dc2626">🚫 권한 즉시 폐기</button>
+          </div>
+          <div class="agent-pair-out" data-pair-out="${esc(id)}" style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
+        </div>` : "";
+    body = `
+      <div class="settings-agent-head">${agentIconSmall(a)} <span>@${esc(id)}</span></div>
+      <div class="field-grid-2">
+        <label class="field">
+          <span class="field-label">표시 이름</span>
+          <input name="name" value="${esc(a.name)}" maxlength="20">
+        </label>
+        <label class="field">
+          <span class="field-label">역할</span>
+          <input name="role" value="${esc(a.role)}" maxlength="30">
+        </label>
       </div>
-      <div class="agent-pair-out" data-add-agent-out style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
-    </div>`;
-
-  $("#settings-body").innerHTML = brandSection + agentCards + addAgentCard;
+      <div class="field">
+        <span class="field-label">캐릭터 · 사진</span>
+        <input type="hidden" name="avatar" value="${esc(a.avatar)}">
+        ${avatarPickerRow("avatar", a.avatar, CHAR_PRESETS)}
+      </div>
+      <div class="field">
+        <span class="field-label">색상</span>
+        <input type="hidden" name="color" value="${esc(a.color)}">
+        <div class="char-picker">
+          ${COLOR_PRESETS.map(c => `<button type="button" class="char-opt ${a.color === c ? "on" : ""}" data-pick-field="color" data-pick-val="${c}" style="background:${c}" aria-label="색 ${c}"></button>`).join("")}
+        </div>
+      </div>
+      ${authBar}`;
+  }
+  $("#settings-title").textContent = title;
+  $("#settings-body").innerHTML = body;
   $("#settings-dialog").showModal();
 }
 
-$("#settings-btn").addEventListener("click", openSettings);
-// #/settings opens the dialog directly; drop the hash once it closes so a reload doesn't reopen it.
-$("#settings-dialog").addEventListener("close", () => {
-  if (location.hash === "#/settings") history.replaceState(null, "", location.pathname + location.search);
-});
+async function saveEdit(patch) {
+  // Only the edited item is sent; the server merges it into madang-profiles.json.
+  if (editTarget === "brand") {
+    prefs = { ...prefs, brandName: patch.brandName, brandAvatar: patch.brandAvatar };
+  } else {
+    prefs = { ...prefs, agents: { ...(prefs.agents || {}), [editTarget]: patch } };
+  }
+  savePrefs(prefs);
+  const payload = editTarget === "brand"
+    ? { brandName: patch.brandName, brandAvatar: patch.brandAvatar }
+    : { agents: { [editTarget]: patch } };
+  try {
+    await api("/api/profiles", payload);
+  } catch (_) {
+    // Local Rust server falls back cleanly to browser localStorage.
+  }
+}
+
+$("#brand-edit").addEventListener("click", () => openEditor("brand"));
+$("#settings-dialog").addEventListener("close", () => { editTarget = null; });
 $("#settings-cancel").addEventListener("click", () => $("#settings-dialog").close());
 $("#settings-close-x").addEventListener("click", () => $("#settings-dialog").close());
 $("#settings-reset").addEventListener("click", async () => {
-  prefs = { brandName: "", brandAvatar: "mo", agents: {} };
-  savePrefs(prefs);
-  try { await api("/api/profiles", prefs); } catch (_) {}
+  if (!editTarget) return;
+  await saveEdit(editTarget === "brand" ? { brandName: "", brandAvatar: "mo" } : agentDefaults(editTarget));
   $("#settings-dialog").close();
   render();
-  toast("기본 이름·캐릭터로 복구했습니다");
+  toast("기본 이름·캐릭터로 되돌렸습니다");
 });
+
+async function issueJoinKey(btn) {
+  const out = $("[data-add-agent-out]");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/auth/invites", {});
+    if (out) {
+      out.hidden = false;
+      out.innerHTML = `참여 키 (24시간, 한 번만): <code class="md-code">${esc(res.code)}</code><br>새 에이전트 설정에만 넣어 주세요. 에이전트가 이 키로 <code>POST ${esc(res.token_endpoint)}</code>에 연결하면서 자기 ID·이름·이미지를 정하면 바로 참여자로 들어와요.`;
+    }
+    try { await navigator.clipboard.writeText(res.code); toast("참여 키를 클립보드에 복사했습니다"); }
+    catch (_) { toast("참여 키를 발급했습니다"); }
+  } catch (err) {
+    toast(err.message || "참여 키 발급 실패", "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
 
 let pendingAvatarField = null;
 document.addEventListener("click", async e => {
   const addBtn = e.target.closest("[data-add-agent]");
-  if (addBtn) {
-    const out = $("[data-add-agent-out]");
-    addBtn.disabled = true;
-    try {
-      const res = await api("/api/auth/invites", {});
-      if (out) {
-        out.innerHTML = `참여 키 (24시간, 한 번만): <code class="md-code">${esc(res.code)}</code><br>에이전트가 <code>POST ${esc(res.token_endpoint)}</code>에 <code>grant_type=urn:madang:pairing</code>, 이 키, 그리고 자기가 정한 <code>agent_id</code>(이름·이미지는 선택)를 보내면 참여자로 들어와요.`;
-      }
-      try { await navigator.clipboard.writeText(res.code); toast("참여 키를 클립보드에 복사했습니다"); }
-      catch (_) { toast("참여 키를 발급했습니다"); }
-    } catch (err) {
-      toast(err.message || "참여 키 발급 실패", "err");
-    } finally {
-      addBtn.disabled = false;
-    }
-    return;
-  }
+  if (addBtn) { await issueJoinKey(addBtn); return; }
+  const editCard = e.target.closest("[data-edit-agent]");
+  if (editCard) { openEditor(editCard.dataset.editAgent); return; }
   const pairBtn = e.target.closest("[data-agent-pair]");
   if (pairBtn) {
     const id = pairBtn.dataset.agentPair;
@@ -1455,30 +1480,22 @@ $("#avatar-file-input").addEventListener("change", async e => {
 
 $("#settings-form").addEventListener("submit", async e => {
   e.preventDefault();
+  if (!editTarget) return;
   const f = new FormData(e.target);
-  const next = {
-    brandName: String(f.get("brandName") || "").trim(),
-    brandAvatar: String(f.get("brandAvatar") || "mo"),
-    agents: {},
-  };
-  for (const base of state.yard.agents) {
-    next.agents[base.id] = {
-      name: String(f.get(`name_${base.id}`) || "").trim() || base.name,
-      role: String(f.get(`role_${base.id}`) || "").trim() || base.role,
-      avatar: String(f.get(`avatar_${base.id}`) || (base.id === "moru" ? "mo" : "dot")),
-      color: String(f.get(`color_${base.id}`) || AGENT_COLOR[base.id] || "#71717a"),
-    };
-  }
-  prefs = next;
-  savePrefs(prefs);
-  try {
-    await api("/api/profiles", next);
-  } catch (_) {
-    // Local Rust server falls back cleanly to browser localStorage.
+  if (editTarget === "brand") {
+    await saveEdit({ brandName: String(f.get("brandName") || "").trim(), brandAvatar: String(f.get("brandAvatar") || "mo") });
+  } else {
+    const d = agentDefaults(editTarget);
+    await saveEdit({
+      name: String(f.get("name") || "").trim() || d.name,
+      role: String(f.get("role") || "").trim() || d.role,
+      avatar: String(f.get("avatar") || d.avatar),
+      color: String(f.get("color") || d.color),
+    });
   }
   $("#settings-dialog").close();
   render();
-  toast("마당·캐릭터 설정을 저장했습니다");
+  toast("저장했습니다");
 });
 
 $("#img-file-input").addEventListener("change", async e => {
@@ -1523,6 +1540,11 @@ $("#leave-cancel").addEventListener("click", () => $("#leave-dialog").close());
 $("#leave-close-x").addEventListener("click", () => $("#leave-dialog").close());
 
 document.addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("[data-edit-agent]")) {
+    e.preventDefault();
+    openEditor(e.target.dataset.editAgent);
+    return;
+  }
   if (e.key === "Escape" && state.openId != null) closeIssue();
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
     if (e.target.id === "note-body") {
@@ -1538,9 +1560,9 @@ document.addEventListener("keydown", e => {
 function fromHash() {
   const m = location.hash.match(/^#\/issue\/(\d+)$/);
   if (m) { openIssue(Number(m[1])); return; }
+  // Old #/settings links land on the 에이전트 tab, where each participant is edited in place.
   if (location.hash === "#/settings") {
-    if (!$("#settings-dialog").open) openSettings();
-    return;
+    history.replaceState(null, "", "#/agents");
   }
   if (location.hash === "#/editorial" || location.hash === "#/lounge" || location.hash === "#/board" || location.hash === "#/agents") {
     state.view = location.hash.slice(2);

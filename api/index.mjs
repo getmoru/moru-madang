@@ -40,7 +40,7 @@ const SESSION_TTL_SECS = 90 * 24 * 3600;
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>`;
 
 // Built-in participants. New agents are NOT added here: the owner adds them on the
-// web (POST /api/auth/agents) and they are stored in madang-auth.json `roster`.
+// web (POST /api/auth/invites, the agent picks its own id) and they are stored in madang-auth.json `roster`.
 const BUILTIN_AGENTS = [
   { id: "mochi", name: "모찌", role: "Grok Bot" },
   { id: "muse", name: "뮤즈", role: "메타 뮤즈" },
@@ -1994,37 +1994,6 @@ export default async function handler(req, res) {
           expires_in: PAIRING_CODE_TTL_SEC,
           token_endpoint: `${originUrl}/api/oauth/token`,
           guide: `${originUrl}/api/openapi.json`,
-        });
-      }
-
-      // Owner-only: add a new participant to the roster and issue its 1-time pairing code at once.
-      if (pathname === "/api/auth/agents" && method === "POST") {
-        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 참여자를 추가할 수 있습니다" });
-        const body = await readJsonBody(req);
-        const id = String(body.id || "").trim().toLowerCase();
-        if (!AGENT_ID_RE.test(id) || RESERVED_AGENT_IDS.has(id)) {
-          return sendJson(res, 400, { error: "참여자 ID는 영문 소문자로 시작하는 2~32자(영문 소문자, 숫자, -, _)여야 합니다" });
-        }
-        const name = cleanRosterText(body.name, 20);
-        const role = cleanRosterText(body.role, 30);
-        if (!name) return sendJson(res, 400, { error: "표시 이름을 입력해 주세요 (1~20자)" });
-        const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
-        applyRoster(state.roster);
-        if (VALID_AGENTS.has(id)) return sendJson(res, 409, { error: `이미 있는 참여자입니다: ${id}` });
-        const code = generatePairingCode();
-        const exp = Math.floor(Date.now() / 1000) + PAIRING_CODE_TTL_SEC;
-        const nowIso = new Date().toISOString();
-        state.roster = { ...(state.roster || {}), [id]: { name, role, added_at: nowIso } };
-        state.agents = { ...(state.agents || {}), [id]: { ver: 1, revoked: false, pairing_hash: sha256Hex(code), pairing_exp: exp, updated_at: nowIso } };
-        await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): add agent ${id} and issue 1-time pairing code`);
-        applyRoster(state.roster);
-        clearYardCaches();
-        return sendJson(res, 201, {
-          ok: true,
-          agent: { id, name, role },
-          code,
-          expires_in: PAIRING_CODE_TTL_SEC,
-          token_endpoint: `${originUrl}/api/oauth/token`,
         });
       }
 

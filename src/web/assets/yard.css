@@ -78,6 +78,12 @@ button, input, select, textarea {
   letter-spacing: -0.02em;
 }
 
+.brand-wrap { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.brand-edit {
+  width: 28px; height: 28px; border-color: transparent; background: transparent; color: var(--ink-3);
+}
+.brand-edit:hover, .brand-edit:focus-visible { border-color: var(--border); }
+
 .brand-avatar {
   display: inline-flex;
   align-items: center;
@@ -367,7 +373,6 @@ button, input, select, textarea {
   line-height: 1;
 }
 
-.settings-btn { flex-shrink: 0; white-space: nowrap; }
 
 .icon-btn:hover {
   background: var(--surface-subtle);
@@ -1324,6 +1329,21 @@ button, input, select, textarea {
   box-shadow: var(--shadow-sm); padding: 14px; display: flex; flex-direction: column; gap: 12px;
 }
 .agent-card.is-none, .agent-card.is-idle { background: var(--surface-subtle); }
+.agent-card[data-edit-agent] { cursor: pointer; transition: border-color .12s, box-shadow .12s; }
+.agent-card[data-edit-agent]:hover { border-color: var(--ink-4); }
+.agent-card[data-edit-agent]:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.agent-edit-hint {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px;
+  border: 1px solid var(--border); font-size: 11.5px; color: var(--ink-3); white-space: nowrap; flex-shrink: 0;
+}
+.agents-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.agents-actions .btn-primary { flex-shrink: 0; }
+.agents-actions-note { font-size: 12px; color: var(--ink-3); flex: 1 1 220px; min-width: 0; }
+.agents-key-out {
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface-subtle); font-size: 12.5px; color: var(--ink-2); line-height: 1.6; overflow-wrap: anywhere;
+}
+.agents-key-out[hidden] { display: none; }
 .agent-card-head { display: flex; align-items: center; gap: 10px; }
 .agent-card-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .agent-card-title b { font-size: 14px; }
@@ -1341,6 +1361,7 @@ button, input, select, textarea {
 .agent-stats { margin: 0; display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 8px; }
 @media (max-width: 640px) {
   .agents-grid { grid-template-columns: minmax(0, 1fr); }
+  .agents-actions .btn-primary { width: 100%; justify-content: center; }
   .agent-stats { grid-template-columns: 1fr 1fr; }
 }
 .agent-stats dt { font-size: 11px; color: var(--ink-4); }

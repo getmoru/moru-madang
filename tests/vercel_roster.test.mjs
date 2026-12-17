@@ -112,7 +112,7 @@ test("applyRoster keeps built-ins, appends valid roster agents, keeps owner last
   assert.ok(!listAgents().some(a => a.id === "pickle"));
 });
 
-test("owner adds pickle on the web, pickle pairs and uses the HTTP API end to end", async t => {
+test("owner issues a key on the web, pickle joins and uses the HTTP API end to end", async t => {
   const gh = mockGitHub();
   useEnv(t, {
     MADANG_PASSCODE: "owner-pass",
@@ -134,32 +134,21 @@ test("owner adds pickle on the web, pickle pairs and uses the HTTP API end to en
   const before = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "hi", from: "owner", to: ["pickle"] } });
   assert.equal(before.statusCode, 400);
 
-  // Bad ids and reserved ids are refused.
-  for (const id of ["Pickle Bot", "owner", "all", "p"]) {
-    const bad = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id, name: "x" } });
-    assert.equal(bad.statusCode, 400, id);
-  }
-  // Existing built-in ids are refused.
-  const dup = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "duet", name: "듀엣2" } });
-  assert.equal(dup.statusCode, 409);
+  // The old add-by-id endpoint is gone: only a join key adds participants.
+  const legacy = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "pickle", name: "피클" } });
+  assert.equal(legacy.statusCode, 404);
 
-  // Owner adds pickle and gets a 1-time pairing code in the same response.
-  const add = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "Pickle", name: "피클", role: "HTTP API 에이전트" } });
-  assert.equal(add.statusCode, 201);
-  const added = JSON.parse(add.body);
-  assert.equal(added.agent.id, "pickle");
-  assert.match(added.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  assert.equal(added.token_endpoint, "https://madang.getmoru.com/api/oauth/token");
+  // Owner issues a join key; pickle joins with it and picks its own id and name.
+  const key = JSON.parse((await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} })).body);
+  const pair = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: key.code, agent_id: "pickle", name: "피클", role: "HTTP API 에이전트" } });
+  assert.equal(pair.statusCode, 200);
+  const toks = JSON.parse(pair.body);
+  assert.equal(toks.agent, "pickle");
 
-  // The roster lives in madang-auth.json; the plain code is never stored, only its hash.
+  // The roster lives in madang-auth.json; the plain key is never stored.
   const authFile = JSON.parse(Buffer.from(gh.files.get("madang-auth.json").content, "base64").toString("utf8"));
   assert.equal(authFile.roster.pickle.name, "피클");
-  assert.ok(authFile.agents.pickle.pairing_hash);
-  assert.ok(!JSON.stringify(authFile).includes(added.code));
-
-  // Adding again is refused.
-  const again = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "pickle", name: "피클" } });
-  assert.equal(again.statusCode, 409);
+  assert.ok(!JSON.stringify(authFile).includes(key.code));
 
   // Survives a cold start: roster is reloaded from the data repo.
   applyRoster({});
@@ -170,17 +159,17 @@ test("owner adds pickle on the web, pickle pairs and uses the HTTP API end to en
   const ownerList = await call({ method: "GET", url: "/api/auth/agents", headers: owner });
   assert.ok(JSON.parse(ownerList.body).agents.pickle);
 
-  // Pickle exchanges the code for tokens; replay fails.
-  const pair = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: added.code } });
-  assert.equal(pair.statusCode, 200);
-  const toks = JSON.parse(pair.body);
-  assert.equal(toks.agent, "pickle");
-  const replay = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: added.code } });
+  // Re-login code for an existing agent still works without agent_id, and is single-use.
+  const relogin = JSON.parse((await call({ method: "POST", url: "/api/auth/agents/pickle/pair", headers: owner, body: {} })).body);
+  const again = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: relogin.code } });
+  assert.equal(again.statusCode, 200);
+  assert.equal(JSON.parse(again.body).agent, "pickle");
+  const replay = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: relogin.code } });
   assert.equal(replay.statusCode, 400);
   const pickle = { ...hdrs, authorization: `Bearer ${toks.access_token}` };
 
-  // An agent token can't add participants.
-  const agentAdd = await call({ method: "POST", url: "/api/auth/agents", headers: pickle, body: { id: "sneaky", name: "x" } });
+  // An agent token can't issue join keys.
+  const agentAdd = await call({ method: "POST", url: "/api/auth/invites", headers: pickle, body: {} });
   assert.equal(agentAdd.statusCode, 403);
 
   // Owner leaves pickle a task; pickle lists only what's addressed to it.
