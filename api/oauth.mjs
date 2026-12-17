@@ -168,7 +168,7 @@ export function generatePairingCode() {
 
 export async function fetchAuthState(ghFetch, cfg, { bypassCache = false } = {}) {
   if (!cfg?.repo || !cfg?.token) {
-    return { sha: null, state: { agents: {}, roster: {} } };
+    return { sha: null, state: { agents: {}, roster: {}, invites: {} } };
   }
   const now = Date.now();
   if (!bypassCache && authCache.repo === cfg.repo && authCache.state && (now - authCache.fetchedAt) < AUTH_CACHE_TTL_MS) {
@@ -180,12 +180,14 @@ export async function fetchAuthState(ghFetch, cfg, { bypassCache = false } = {})
     const state = {
       agents: parsed && typeof parsed.agents === "object" && parsed.agents ? parsed.agents : {},
       roster: parsed && typeof parsed.roster === "object" && parsed.roster ? parsed.roster : {},
+      // Owner-issued join keys: { [sha256(code)]: { exp, created_at } }. The plain code is never stored.
+      invites: parsed && typeof parsed.invites === "object" && parsed.invites ? parsed.invites : {},
     };
     authCache = { repo: cfg.repo, fetchedAt: now, sha: res.sha || null, state };
     return { sha: res.sha || null, state };
   } catch (err) {
     if (err?.statusCode === 404) {
-      const state = { agents: {}, roster: {} };
+      const state = { agents: {}, roster: {}, invites: {} };
       authCache = { repo: cfg.repo, fetchedAt: now, sha: null, state };
       return { sha: null, state };
     }

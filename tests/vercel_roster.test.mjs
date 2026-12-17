@@ -221,3 +221,87 @@ test("owner adds pickle on the web, pickle pairs and uses the HTTP API end to en
   const listTool = JSON.parse(tools.body).result.tools.find(tl => tl.name === "madang_list");
   assert.ok(listTool.inputSchema.properties.to.enum.includes("pickle"));
 });
+
+test("owner only issues a join key; the agent picks its own id, name and look when it first connects", async t => {
+  const gh = mockGitHub();
+  useEnv(t, {
+    MADANG_PASSCODE: "owner-pass",
+    MADANG_TOKEN_SECRET: "invite-test-secret",
+    MADANG_GITHUB_REPO: "test/madang",
+    GITHUB_TOKEN: "ghp_mock",
+    MADANG_GITHUB_TOKEN: undefined,
+    MADANG_LEGACY_TOKENS: undefined,
+  });
+  t.mock.method(globalThis, "fetch", gh.fetchImpl);
+  clearAuthStateCache();
+  clearYardCaches();
+  t.after(() => { clearAuthStateCache(); clearYardCaches(); applyRoster({}); });
+
+  const hdrs = { host: "madang.getmoru.com", "x-forwarded-proto": "https" };
+  const owner = { ...hdrs, cookie: `madang_session=${signSession("owner", "invite-test-secret")}` };
+  const exchange = body => call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", ...body } });
+  const readAuth = () => JSON.parse(Buffer.from(gh.files.get("madang-auth.json").content, "base64").toString("utf8"));
+
+  // The owner presses one button: no id, no name.
+  const issue = await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} });
+  assert.equal(issue.statusCode, 201);
+  const key = JSON.parse(issue.body);
+  assert.match(key.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(key.token_endpoint, "https://madang.getmoru.com/api/oauth/token");
+  assert.equal(key.expires_in, 24 * 60 * 60);
+  // Only the hash is stored, and the key alone adds nobody to the roster.
+  const stored = readAuth();
+  assert.equal(Object.keys(stored.invites).length, 1);
+  assert.ok(!JSON.stringify(stored).includes(key.code));
+  assert.deepEqual(stored.roster || {}, {});
+  const ownerList = await call({ method: "GET", url: "/api/auth/agents", headers: owner });
+  assert.equal(JSON.parse(ownerList.body).open_invites, 1);
+
+  // Without an id the key isn't spent, and the response says which fields the agent can set.
+  const noId = await exchange({ code: key.code });
+  assert.equal(noId.statusCode, 400);
+  assert.ok(JSON.parse(noId.body).fields.includes("avatar"));
+  // Taken ids, reserved ids and bad ids are refused, and the key still works afterwards.
+  assert.equal((await exchange({ code: key.code, agent_id: "duet" })).statusCode, 409);
+  for (const agent_id of ["owner", "all", "Bad Id", "p"]) {
+    assert.equal((await exchange({ code: key.code, agent_id })).statusCode, 400, agent_id);
+  }
+
+  // The agent joins as itself, with its own name, role and look.
+  const join = await exchange({ code: key.code.toLowerCase(), agent_id: "Pickle", name: "피클", role: "HTTP API 에이전트", avatar: "🥒", color: "#3a9b4f" });
+  assert.equal(join.statusCode, 200);
+  const joined = JSON.parse(join.body);
+  assert.equal(joined.agent, "pickle");
+  assert.ok(joined.access_token && joined.refresh_token);
+  assert.deepEqual({ ...joined.profile }, { id: "pickle", name: "피클", role: "HTTP API 에이전트", avatar: "🥒", color: "#3a9b4f" });
+  const after = readAuth();
+  assert.equal(after.roster.pickle.name, "피클");
+  assert.equal(after.agents.pickle.revoked, false);
+  assert.deepEqual(after.invites, {});
+  const profiles = JSON.parse(Buffer.from(gh.files.get("madang-profiles.json").content, "base64").toString("utf8"));
+  assert.equal(JSON.stringify(profiles).includes("🥒"), true);
+
+  // The key is single-use.
+  assert.equal((await exchange({ code: key.code, agent_id: "pickle2" })).statusCode, 400);
+
+  // The new agent's token works and can't issue keys itself.
+  const pickle = { ...hdrs, authorization: `Bearer ${joined.access_token}` };
+  clearYardCaches();
+  const yard = await call({ method: "GET", url: "/api/yard", headers: pickle });
+  assert.equal(JSON.parse(yard.body).agents.find(a => a.id === "pickle")?.name, "피클");
+  assert.equal((await call({ method: "POST", url: "/api/auth/invites", headers: pickle, body: {} })).statusCode, 403);
+
+  // A name is optional: it falls back to the id.
+  const key2 = JSON.parse((await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} })).body);
+  const plain = await exchange({ code: key2.code, agent_id: "pickle" });
+  assert.equal(plain.statusCode, 409);
+  const plainOk = JSON.parse((await exchange({ code: key2.code, agent_id: "lime" })).body);
+  assert.equal(plainOk.profile.name, "lime");
+
+  // An expired key is refused and pruned.
+  const key3 = JSON.parse((await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} })).body);
+  const realNow = Date.now;
+  t.mock.method(Date, "now", () => realNow() + 25 * 60 * 60 * 1000);
+  clearAuthStateCache();
+  assert.equal((await exchange({ code: key3.code, agent_id: "late" })).statusCode, 400);
+});

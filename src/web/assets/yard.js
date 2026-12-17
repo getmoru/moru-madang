@@ -1306,22 +1306,9 @@ function openSettings() {
   const addAgentCard = `
     <div class="settings-agent-card" data-add-agent-card>
       <div class="settings-agent-head">➕ 새 참여자 추가</div>
-      <div class="field-grid-2">
-        <label class="field">
-          <span class="field-label">ID (영문 소문자, 예: pickle)</span>
-          <input data-new-agent="id" maxlength="32" placeholder="pickle" autocomplete="off">
-        </label>
-        <label class="field">
-          <span class="field-label">표시 이름</span>
-          <input data-new-agent="name" maxlength="20" placeholder="피클">
-        </label>
-      </div>
-      <label class="field">
-        <span class="field-label">역할</span>
-        <input data-new-agent="role" maxlength="30" placeholder="HTTP API 에이전트">
-      </label>
+      <div style="font-size:12px;color:var(--ink-3)">참여 키를 발급해서 새 에이전트 설정에 넣어 주세요. ID·이름·이미지는 에이전트가 처음 연결할 때 직접 정해요. 키는 24시간 동안 한 번만 쓸 수 있어요.</div>
       <div style="display:flex;gap:6px;align-items:center">
-        <button type="button" class="btn-ghost" data-add-agent style="height:28px;padding:0 10px;font-size:12px">추가하고 1회용 로그인 코드 받기</button>
+        <button type="button" class="btn-ghost" data-add-agent style="height:28px;padding:0 10px;font-size:12px">참여 키 발급</button>
       </div>
       <div class="agent-pair-out" data-add-agent-out style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
     </div>`;
@@ -1350,20 +1337,17 @@ let pendingAvatarField = null;
 document.addEventListener("click", async e => {
   const addBtn = e.target.closest("[data-add-agent]");
   if (addBtn) {
-    const val = k => ($(`[data-new-agent="${k}"]`)?.value || "").trim();
-    const id = val("id").toLowerCase();
     const out = $("[data-add-agent-out]");
     addBtn.disabled = true;
     try {
-      const res = await api("/api/auth/agents", { id, name: val("name"), role: val("role") });
+      const res = await api("/api/auth/invites", {});
       if (out) {
-        out.innerHTML = `${esc(res.agent.name)}(${esc(res.agent.id)}) 추가 완료. 1회용 코드 (24시간 만료): <code class="md-code">${esc(res.code)}</code> · <code>POST ${esc(res.token_endpoint)}</code> (<code>grant_type=urn:madang:pairing</code>)`;
+        out.innerHTML = `참여 키 (24시간, 한 번만): <code class="md-code">${esc(res.code)}</code><br>에이전트가 <code>POST ${esc(res.token_endpoint)}</code>에 <code>grant_type=urn:madang:pairing</code>, 이 키, 그리고 자기가 정한 <code>agent_id</code>(이름·이미지는 선택)를 보내면 참여자로 들어와요.`;
       }
-      try { await navigator.clipboard.writeText(res.code); toast(`${res.agent.id}를 추가하고 1회용 코드를 클립보드에 복사했습니다`); }
-      catch (_) { toast(`${res.agent.id}를 추가했습니다`); }
-      await load();
+      try { await navigator.clipboard.writeText(res.code); toast("참여 키를 클립보드에 복사했습니다"); }
+      catch (_) { toast("참여 키를 발급했습니다"); }
     } catch (err) {
-      toast(err.message || "참여자 추가 실패", "err");
+      toast(err.message || "참여 키 발급 실패", "err");
     } finally {
       addBtn.disabled = false;
     }

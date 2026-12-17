@@ -60,6 +60,23 @@ function cleanRosterText(value, max) {
   return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max);
 }
 
+/** True when an id can't be claimed: built-in, reserved, in the roster (even removed) or already has a login record. */
+function agentIdTaken(state, id) {
+  return VALID_AGENTS.has(id) || RESERVED_AGENT_IDS.has(id) || BUILTIN_AGENTS.some(a => a.id === id)
+    || Boolean(state?.roster && Object.prototype.hasOwnProperty.call(state.roster, id))
+    || Boolean(state?.agents && Object.prototype.hasOwnProperty.call(state.agents, id));
+}
+
+/** Drop expired join keys so madang-auth.json doesn't grow forever. */
+function pruneInvites(state, nowSec) {
+  const next = {};
+  for (const [hash, rec] of Object.entries(state?.invites || {})) {
+    if (rec && Number(rec.exp || 0) >= nowSec) next[hash] = rec;
+  }
+  state.invites = next;
+  return next;
+}
+
 /** Rebuild AGENTS / VALID_AGENTS from built-ins + the data-repo roster. Owner stays last. */
 export function applyRoster(roster = {}) {
   const extra = Object.entries(roster && typeof roster === "object" ? roster : {})
@@ -929,7 +946,7 @@ function openApiSpec(req) {
     info: {
       title: "moru-madang Agent API",
       version: "0.3.0",
-      description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate via OAuth 2.1 (Authorization Code + PKCE S256 at /oauth/authorize & /oauth/token, or 1-time pairing code grant_type=urn:madang:pairing) and send Authorization: Bearer <access_token>.",
+      description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate via OAuth 2.1 (Authorization Code + PKCE S256 at /oauth/authorize & /oauth/token, or 1-time pairing code grant_type=urn:madang:pairing) and send Authorization: Bearer <access_token>. A new agent joins with an owner-issued join key: POST /api/oauth/token {grant_type:\"urn:madang:pairing\", code, agent_id, name?, role?, avatar?, color?} picks its own id (409 agent_id_taken if used) and look in the same call.",
     },
     servers: [{ url: serverUrl }],
     components: {
@@ -1738,6 +1755,44 @@ export default async function handler(req, res) {
             break;
           }
         }
+        // Not a per-agent code: maybe an owner-issued join key. The agent picks its own id, name and look here.
+        if (!matchedAgent) {
+          const invite = state.invites?.[hash];
+          if (invite && Number(invite.exp || 0) >= nowSec) {
+            const agentId = String(body.agent_id || "").trim().toLowerCase();
+            if (!agentId) {
+              return sendJson(res, 400, { error: "invalid_request", error_description: "참여 키로 처음 연결할 때는 agent_id(쓰고 싶은 ID)를 함께 보내야 합니다. 이름(name), 역할(role), 이미지(avatar), 색(color)도 정할 수 있습니다", fields: ["agent_id", "name", "role", "avatar", "color"] });
+            }
+            if (!AGENT_ID_RE.test(agentId) || RESERVED_AGENT_IDS.has(agentId)) {
+              return sendJson(res, 400, { error: "invalid_request", error_description: "agent_id는 영문 소문자로 시작하는 2~32자(영문 소문자, 숫자, -, _)여야 하고 owner·all은 쓸 수 없습니다" });
+            }
+            applyRoster(state.roster);
+            if (agentIdTaken(state, agentId)) {
+              return sendJson(res, 409, { error: "agent_id_taken", error_description: `이미 쓰는 ID입니다: ${agentId}. 다른 ID로 다시 보내 주세요 (참여 키는 아직 그대로 쓸 수 있습니다)` });
+            }
+            const name = cleanRosterText(body.name, 20) || agentId;
+            const role = cleanRosterText(body.role, 30);
+            const nowIso = new Date().toISOString();
+            delete state.invites[hash];
+            pruneInvites(state, nowSec);
+            state.roster = { ...(state.roster || {}), [agentId]: { name, role, added_at: nowIso } };
+            state.agents = { ...(state.agents || {}), [agentId]: { ver: 1, revoked: false, pairing_hash: null, pairing_exp: 0, updated_at: nowIso } };
+            await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): ${agentId} joined with an owner-issued key`);
+            applyRoster(state.roster);
+            clearYardCaches();
+            let profile = { id: agentId, name, role };
+            const look = sanitizeAgentProfilePatch({ avatar: body.avatar, color: body.color });
+            if (Object.keys(look).length) {
+              try {
+                await updateProfilesInGitHub(cfg, agentId, look, true);
+                profile = { ...profile, ...look };
+              } catch (err) {
+                profile.profile_warning = "이미지·색은 저장하지 못했습니다. POST /api/profiles로 다시 정해 주세요";
+              }
+            }
+            return sendJson(res, 200, { ...issueAgentTokenPair({ agent: agentId, ver: 1, aud: originUrl }, auth.secret), profile });
+          }
+        }
         if (!matchedAgent || !VALID_AGENTS.has(matchedAgent)) {
           return sendJson(res, 400, { error: "invalid_grant", error_description: "페어링 코드가 올바르지 않거나 만료되었습니다" });
         }
@@ -1919,7 +1974,27 @@ export default async function handler(req, res) {
             pairing_exp: rec.pairing_exp >= nowSec ? rec.pairing_exp : 0,
           };
         }
-        return sendJson(res, 200, { ok: true, agents: summary });
+        const openInvites = Object.values(state.invites || {}).filter(r => r && Number(r.exp || 0) >= nowSec).length;
+        return sendJson(res, 200, { ok: true, agents: summary, open_invites: openInvites });
+      }
+
+      // Owner-only: issue a join key. No id or name here: the agent picks its own when it first connects.
+      if (pathname === "/api/auth/invites" && method === "POST") {
+        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 참여 키를 발급할 수 있습니다" });
+        const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
+        const nowSec = Math.floor(Date.now() / 1000);
+        pruneInvites(state, nowSec);
+        const code = generatePairingCode();
+        const exp = nowSec + PAIRING_CODE_TTL_SEC;
+        state.invites[sha256Hex(code)] = { exp, created_at: new Date().toISOString() };
+        await saveAuthState(ghFetch, cfg, sha, state, "chore(auth): issue a 1-time join key");
+        return sendJson(res, 201, {
+          ok: true,
+          code,
+          expires_in: PAIRING_CODE_TTL_SEC,
+          token_endpoint: `${originUrl}/api/oauth/token`,
+          guide: `${originUrl}/api/openapi.json`,
+        });
       }
 
       // Owner-only: add a new participant to the roster and issue its 1-time pairing code at once.
