@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>모루 마당</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/yard.css?v=20261217a">
+<link rel="stylesheet" href="/assets/yard.css?v=20261217b">
 </head>
 <body>
 <header class="topbar">
@@ -34,11 +34,7 @@
         <path d="M16 10a6 6 0 1 1-1.76-4.24L16 7.5M16 4v3.5h-3.5" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
     </button>
-    <button class="icon-btn" id="settings-btn" type="button" title="이름·캐릭터 설정" aria-label="이름·캐릭터 설정">
-      <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7">
-        <circle cx="10" cy="10" r="2.7"/><path d="M10 3.2v1.6m0 10.4v1.6M3.2 10h1.6m10.4 0h1.6M5.2 5.2l1.1 1.1m7.4 7.4 1.1 1.1M14.8 5.2l-1.1 1.1m-7.4 7.4-1.1 1.1" stroke-linecap="round"/>
-      </svg>
-    </button>
+    <button class="btn-ghost settings-btn" id="settings-btn" type="button" title="마당 · 캐릭터 설정, 새 참여자 추가" aria-label="설정">설정</button>
     <button class="btn-ghost" id="logout-btn" type="button" hidden>로그아웃</button>
     <button class="btn-primary" id="leave-btn" type="button">
       <span aria-hidden="true">+</span> 새 일감
@@ -174,6 +170,6 @@
 <input type="file" id="avatar-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/assets/yard.js?v=20261217a"></script>
+<script src="/assets/yard.js?v=20261217b"></script>
 </body>
 </html>

@@ -509,7 +509,7 @@ function renderAuth() {
   const btn = $("#logout-btn");
   btn.hidden = !auth.enabled;
   if (auth.enabled && auth.user) {
-    btn.textContent = `${auth.user} · 로그아웃`;
+    btn.innerHTML = `<span class="logout-user">${esc(auth.user)} · </span>로그아웃`;
   }
 }
 
@@ -1331,6 +1331,10 @@ function openSettings() {
 }
 
 $("#settings-btn").addEventListener("click", openSettings);
+// #/settings opens the dialog directly; drop the hash once it closes so a reload doesn't reopen it.
+$("#settings-dialog").addEventListener("close", () => {
+  if (location.hash === "#/settings") history.replaceState(null, "", location.pathname + location.search);
+});
 $("#settings-cancel").addEventListener("click", () => $("#settings-dialog").close());
 $("#settings-close-x").addEventListener("click", () => $("#settings-dialog").close());
 $("#settings-reset").addEventListener("click", async () => {
@@ -1550,6 +1554,10 @@ document.addEventListener("keydown", e => {
 function fromHash() {
   const m = location.hash.match(/^#\/issue\/(\d+)$/);
   if (m) { openIssue(Number(m[1])); return; }
+  if (location.hash === "#/settings") {
+    if (!$("#settings-dialog").open) openSettings();
+    return;
+  }
   if (location.hash === "#/editorial" || location.hash === "#/lounge" || location.hash === "#/board" || location.hash === "#/agents") {
     state.view = location.hash.slice(2);
     saveView(state.view);

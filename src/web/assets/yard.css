@@ -367,6 +367,8 @@ button, input, select, textarea {
   line-height: 1;
 }
 
+.settings-btn { flex-shrink: 0; white-space: nowrap; }
+
 .icon-btn:hover {
   background: var(--surface-subtle);
   color: var(--ink);
@@ -1600,8 +1602,10 @@ button, input, select, textarea {
   .topbar-right {
     width: 100%;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 6px;
   }
+  .logout-user { display: none; }
   .source-pill, .search-wrap { display: none; }
   .mode-tabs {
     order: 3;
