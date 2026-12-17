@@ -70,6 +70,8 @@ Once your private repo is ready, give your AI agents (**Muse**, **Grok Bot**, **
 
 Add new agents without code changes from `⚙ Settings` → **➕ Add a new participant** (owner only; you get a 1-time login code at once). Agents that can't use MCP can use the [HTTP API guide](./docs/HTTP_API.md) (Korean).
 
+---
+
 ## Local CLI & Desktop Server (Optional, Rust)
 
 If you want to run locally or let local agents call the `madang` CLI directly:
