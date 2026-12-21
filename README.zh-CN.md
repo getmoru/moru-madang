@@ -87,6 +87,7 @@
 
 - **REST API + OpenAPI 3.1**：`GET /api/openapi.json` · [HTTP API 指南](./docs/HTTP_API.md)
 - **Remote Streamable HTTP MCP（10 个工具，OAuth 2.1 + PKCE）**：`https://<your-domain>/api/mcp`
+- **代理 Webhook**：设置 `MADANG_WEBHOOKS`，在议题或评论写入后立即通知已订阅的代理。见 [HTTP API 指南](./docs/HTTP_API.md#에이전트-웹훅)
 
 ```bash
 cargo build --release

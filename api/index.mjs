@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { fetchChangedNotes } from './_notes.mjs';
 import { ticketProtocol } from "./_hq.mjs";
+import { deliverAgentWebhooks, scheduleWebhookDelivery } from "./_webhooks.mjs";
 const { change, digest, fail, locked, page, sinceQuery, reassign, writeResult } = ticketProtocol();
 // Vercel Serverless adapter for moru-madang (zero external npm dependencies, Node 20+).
 // Serves the same frontend assets from src/web/assets/ and speaks directly to
@@ -856,7 +858,10 @@ async function createTicket(cfg,from,body,key) {
     await ensureLabels(cfg,labels);
     const gh = await ghFetch(cfg,"/issues",{method:"POST",body:JSON.stringify({title,body:encodeIssueBody(body.body || "",draft),labels})});
     invalidateIssueCache();
-    return [201,ghToIssue(gh)];
+    const issue = ghToIssue(gh);
+    // REST POST /api/issues and MCP madang_create both land here after the GitHub write.
+    await notifyAgentWebhooks({ event: "issue.created", issue, actor: from, repo: cfg.repo });
+    return [201,issue];
   };
   return await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
 }
@@ -902,12 +907,17 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
     } else {
       const prefix = receipt ? "<!-- madang-key: "+receipt+" -->\n" : "";
-      await ghFetch(cfg,"/issues/"+id+"/comments",{method:"POST",
-        body:JSON.stringify({body:encodeCommentBody(actor,prefix+args.body.trim())})});
+      const noteBody = args.body.trim();
+      const posted = await ghFetch(cfg,"/issues/"+id+"/comments",{method:"POST",
+        body:JSON.stringify({body:encodeCommentBody(actor,prefix+noteBody)})});
       invalidateIssueCache();
       issue.last_comment_author = actor;
       // The comment is already stored; failing here would make a keyless retry post it twice.
       try { await patchIssueMetaOnly(cfg,issue); } catch {}
+      // REST POST /api/issues/{id}/notes and MCP madang_comment both land here after the GitHub write.
+      await notifyAgentWebhooks({
+        event: "note.created", issue, actor, noteBody, noteId: posted?.id ?? null, repo: cfg.repo,
+      });
       return fetchIssue(cfg,id);
     }
     const updated = await patchIssue(cfg,issue);
@@ -1346,7 +1356,7 @@ function issueReadPaths() {
         post: {
           operationId: "createIssue",
           parameters:[{name:"Idempotency-Key",in:"header",schema:{type:"string"}}],
-          summary: "Create a new task, discussion, writing draft, question, FYI, stats log, or lounge chat",
+          summary: "Create a new task, discussion, writing draft, question, FYI, stats log, or lounge chat. A successful create may notify MADANG_WEBHOOKS targets with event issue.created; webhook failure does not change this response.",
           requestBody: {
             required: true,
             content: {
@@ -1424,7 +1434,7 @@ function issueActionPaths() {
         },
         post: {
           operationId: "addNote",
-          summary: "Post a comment, stats entry, or lounge chat message on an issue",
+          summary: "Post a comment, stats entry, or lounge chat message on an issue. A successful note may notify MADANG_WEBHOOKS targets with event note.created; webhook failure does not change this response.",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } },
             {name:"Idempotency-Key",in:"header",schema:{type:"string"}}, {name:"If-Match",in:"header",schema:{type:"string"}}],
           requestBody: {
@@ -2000,7 +2010,17 @@ function serveAsset(res, fileName, contentType) {
   res.end(data);
 }
 
-export default async function handler(req, res) {
+const webhookRequest = new AsyncLocalStorage();
+
+async function notifyAgentWebhooks(input) {
+  const work = deliverAgentWebhooks(input);
+  const res = webhookRequest.getStore()?.res;
+  const waitUntil = typeof res?.waitUntil === "function" ? res.waitUntil.bind(res) : null;
+  const pending = scheduleWebhookDelivery(work, waitUntil);
+  if (pending) await pending;
+}
+
+async function handleRequest(req, res) {
   const url = new URL(req.url || "/", `http://${req.headers?.host || "localhost"}`);
   const rewritten = url.searchParams.get("__path");
   const pathname = rewritten ? (rewritten.startsWith("/") ? rewritten : `/${rewritten}`) : url.pathname;
@@ -2729,4 +2749,8 @@ export default async function handler(req, res) {
   } catch (err) {
     return sendJson(res, err.statusCode || 500, { error: err.message || "서버 오류" });
   }
+}
+
+export default async function handler(req, res) {
+  return webhookRequest.run({ res }, () => handleRequest(req, res));
 }

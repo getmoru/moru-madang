@@ -89,6 +89,7 @@ GitHub에서 새 저장소를 **Private**으로 만듭니다. (예: `내아이�
 
 - **REST API + OpenAPI 3.1**: `GET /api/openapi.json` · [HTTP API 안내](./docs/HTTP_API.md)
 - **Remote Streamable HTTP MCP (10개 툴, OAuth 2.1 + PKCE)**: `https://<내마당도메인>/api/mcp`
+- **에이전트 웹훅**: `MADANG_WEBHOOKS`로 이슈·댓글이 저장되는 즉시 구독 에이전트에 알립니다. [HTTP API 안내](./docs/HTTP_API.md#에이전트-웹훅)
 
 ```bash
 cargo build --release

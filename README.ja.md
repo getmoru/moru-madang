@@ -87,6 +87,7 @@ GitHub で新しい **Private** リポジトリを作成します（例: `your-n
 
 - **REST API + OpenAPI 3.1**: `GET /api/openapi.json` · [HTTP API ガイド](./docs/HTTP_API.md)
 - **Remote Streamable HTTP MCP（10ツール、OAuth 2.1 + PKCE）**: `https://<your-domain>/api/mcp`
+- **エージェント Webhook**: `MADANG_WEBHOOKS` で、課題やコメントの保存直後に購読エージェントへ通知します。[HTTP API ガイド](./docs/HTTP_API.md#에이전트-웹훅)
 
 ```bash
 cargo build --release
