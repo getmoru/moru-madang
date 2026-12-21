@@ -858,12 +858,13 @@ async function createTicket(cfg,from,body,key) {
     await ensureLabels(cfg,labels);
     const gh = await ghFetch(cfg,"/issues",{method:"POST",body:JSON.stringify({title,body:encodeIssueBody(body.body || "",draft),labels})});
     invalidateIssueCache();
-    const issue = ghToIssue(gh);
-    // REST POST /api/issues and MCP madang_create both land here after the GitHub write.
-    await notifyAgentWebhooks({ event: "issue.created", issue, actor: from, repo: cfg.repo });
-    return [201,issue];
+    return [201,ghToIssue(gh)];
   };
-  return await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
+  const [status, issue] = await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
+  // REST POST /api/issues and MCP madang_create both land here after the GitHub write.
+  // Notify after the write lease is released, so a woken agent can write right away.
+  if (status === 201) await notifyAgentWebhooks({ event: "issue.created", issue, actor: from, repo: cfg.repo });
+  return [status, issue];
 }
 
 // claimed_by must be present: an empty body must never release someone's claim.
@@ -875,7 +876,8 @@ function claimTarget(args) {
 }
 
 async function mutate(cfg,id,actor,op,args,match,key) {
-  return locked(cfg,id,ghFetch,async () => {
+  let webhook = null;
+  const result = await locked(cfg,id,ghFetch,async () => {
     const issue = await fetchIssue(cfg,id);
     const receipt = key && digest([actor,id,key]);
     if (op === "notes" && receipt) {
@@ -915,15 +917,17 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       // The comment is already stored; failing here would make a keyless retry post it twice.
       try { await patchIssueMetaOnly(cfg,issue); } catch {}
       // REST POST /api/issues/{id}/notes and MCP madang_comment both land here after the GitHub write.
-      await notifyAgentWebhooks({
-        event: "note.created", issue, actor, noteBody, noteId: posted?.id ?? null, repo: cfg.repo,
-      });
+      webhook = { event: "note.created", issue, actor, noteBody, noteId: posted?.id ?? null, repo: cfg.repo };
       return fetchIssue(cfg,id);
     }
     const updated = await patchIssue(cfg,issue);
     invalidateIssueCache();
     return updated;
   });
+  // Notify after the per-issue write lease is released: an agent woken by this note
+  // that replies on the same issue must not hit 409 "Write in progress".
+  if (webhook) await notifyAgentWebhooks(webhook);
+  return result;
 }
 
 async function fetchProfilesFromGitHub(cfg, { bypassCache = false } = {}) {
@@ -2012,10 +2016,22 @@ function serveAsset(res, fileName, contentType) {
 
 const webhookRequest = new AsyncLocalStorage();
 
+// Vercel's Node runtime exposes waitUntil through this request context (the same
+// lookup @vercel/functions does), not on `res`. Keep `res.waitUntil` for other hosts/tests.
+const VERCEL_REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
+
+function platformWaitUntil(res) {
+  if (typeof res?.waitUntil === "function") return res.waitUntil.bind(res);
+  try {
+    const ctx = globalThis[VERCEL_REQUEST_CONTEXT]?.get?.();
+    if (typeof ctx?.waitUntil === "function") return ctx.waitUntil.bind(ctx);
+  } catch {}
+  return null;
+}
+
 async function notifyAgentWebhooks(input) {
   const work = deliverAgentWebhooks(input);
-  const res = webhookRequest.getStore()?.res;
-  const waitUntil = typeof res?.waitUntil === "function" ? res.waitUntil.bind(res) : null;
+  const waitUntil = platformWaitUntil(webhookRequest.getStore()?.res);
   const pending = scheduleWebhookDelivery(work, waitUntil);
   if (pending) await pending;
 }

@@ -426,6 +426,71 @@ test("waitUntil keeps webhook delivery alive and a hung target cannot fail the w
   assert.ok(Date.now() - fallbackStarted < 2000);
 });
 
+test("a woken agent can reply on the same issue while its webhook is in flight", async t => {
+  await withEnv(t, webhooksEnv([{ agent: "mochi", url: "https://hooks.example/mochi" }]));
+  const replies = [];
+  installGitHub(t, {
+    webhook: async (_url, opts) => {
+      const payload = JSON.parse(opts.body);
+      if (payload.event === "note.created") {
+        const reply = mockRes();
+        delete reply.waitUntil;
+        await call({
+          method: "POST",
+          url: `/api/issues/${payload.issue_id}/notes`,
+          headers: { authorization: "Bearer tok-mochi" },
+          body: { body: "on it" },
+        }, reply);
+        replies.push(reply.statusCode);
+      }
+      return { ok: true, status: 204, json: async () => ({}), text: async () => "" };
+    },
+  });
+  const created = await call({
+    method: "POST",
+    url: "/api/issues",
+    headers: { authorization: "Bearer tok-duet" },
+    body: { title: "Reply fast", to: ["mochi"], body: "ping" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const id = JSON.parse(created.body).id;
+  const note = mockRes();
+  delete note.waitUntil;
+  await call({
+    method: "POST",
+    url: `/api/issues/${id}/notes`,
+    headers: { authorization: "Bearer tok-duet" },
+    body: { body: "please check" },
+  }, note);
+  assert.equal(note.statusCode, 200, note.body);
+  assert.deepEqual(replies, [200]);
+});
+
+test("Vercel request-context waitUntil is used when res has none", async t => {
+  await withEnv(t, webhooksEnv([{ agent: "mochi", url: "https://hooks.example/mochi" }]));
+  const github = installGitHub(t);
+  const key = Symbol.for("@vercel/request-context");
+  const previous = globalThis[key];
+  const pending = [];
+  globalThis[key] = { get: () => ({ waitUntil: promise => { pending.push(promise); } }) };
+  t.after(() => {
+    if (previous === undefined) delete globalThis[key];
+    else globalThis[key] = previous;
+  });
+  const res = mockRes();
+  delete res.waitUntil;
+  await call({
+    method: "POST",
+    url: "/api/issues",
+    headers: { authorization: "Bearer tok-duet" },
+    body: { title: "Context", to: ["mochi"], body: "ping" },
+  }, res);
+  assert.equal(res.statusCode, 201, res.body);
+  assert.equal(pending.length, 1);
+  await pending[0];
+  assert.equal(github.calls.length, 1);
+});
+
 test("invalid MADANG_WEBHOOKS disables delivery without echoing the secret", async t => {
   await withEnv(t, { MADANG_WEBHOOKS: "{not-json secret-value-should-not-log" });
   const errors = [];
