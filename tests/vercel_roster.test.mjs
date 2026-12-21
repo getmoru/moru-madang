@@ -360,7 +360,8 @@ test("HQ golden result, versioned writes, receipts, pagination and every adverti
   const cases={
     madang_create:{title:"tool",to:["duet"]},madang_update:{id:2,kind:"task",parent_id:1},madang_list:{},madang_get:{id:1},
     madang_claim:{id:2,claimed_by:null},madang_seen:{id:1},madang_comment:{id:1,body:"note"},madang_status:{id:2,status:"in_progress"},
-    madang_set_profile:{avatar:"ok"},madang_upload_image:{content_type:"image/png",data_base64:"iVBORw0KGgo="}
+    madang_set_profile:{avatar:"ok"},madang_upload_image:{content_type:"image/png",data_base64:"iVBORw0KGgo="},
+    madang_upload_markdown:{content:"# draft\n\nhello",filename:"draft.md"}
   };
   for(const {name} of (await rpc("tools/list")).tools) {
     assert.ok(Object.hasOwn(cases,name));
@@ -706,4 +707,57 @@ test("DELETE /api/auth/agents/{id} removes AI agents and roster users and revoke
   const delGuest = await call({ method: "DELETE", url: "/api/auth/agents/guest1", headers: owner });
   assert.equal(delGuest.statusCode, 200, delGuest.body);
   assert.equal((await call({ method: "DELETE", url: "/api/auth/agents/guest1", headers: owner })).statusCode, 404);
+});
+
+test("markdown attachments upload once (MCP, raw and JSON) and serve back as inert plain text via signed link", async t => {
+  const stored = new Map();
+  useEnv(t,{MADANG_TOKEN_SECRET:"unit",MADANG_GITHUB_REPO:"test/md",MADANG_GITHUB_TOKEN:"mock",
+    MADANG_LEGACY_TOKENS:"1",MADANG_AGENT_TOKENS:"duet:mock-duet",MADANG_PASSCODE:"lock-md"});
+  t.mock.method(globalThis,"fetch",async (u, opts = {}) => {
+    const p = new URL(String(u)).pathname.replace(/^\/repos\/test\/md\/contents\//, "");
+    if ((opts.method || "GET") === "PUT") {
+      stored.set(p, Buffer.from(JSON.parse(opts.body).content, "base64"));
+      return Response.json({ content: { path: p } }, { status: 201 });
+    }
+    if (p === "madang-auth.json") return Response.json({ sha: "seed", encoding: "base64",
+      content: Buffer.from(JSON.stringify({ roster: { duet: { name: "Duet" } } })).toString("base64") });
+    if (stored.has(p)) return new Response(stored.get(p), { status: 200 });
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  });
+  clearAuthStateCache();
+  const auth = { authorization: "Bearer mock-duet", host: "madang.test", "x-forwarded-proto": "https" };
+  const draft = "# 초안\n\n본문 <script>alert(1)</script>\n";
+
+  const mcp = await call({ method: "POST", url: "/api/mcp", headers: auth, body: { jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "madang_upload_markdown", arguments: { content: draft, filename: "초안 v2.md" } } } });
+  assert.equal(mcp.statusCode, 200, mcp.body);
+  const viaMcp = JSON.parse(JSON.parse(mcp.body).result.content[0].text);
+  assert.match(viaMcp.path, /^uploads\/\d{4}-\d{2}\/\d+-[0-9a-f]{12}\.md$/);
+  assert.equal(viaMcp.filename, "초안 v2.md");
+  assert.ok(viaMcp.signed_url.startsWith("https://madang.test/api/uploads/"), viaMcp.signed_url);
+  assert.equal(viaMcp.markdown, `[📎 초안 v2.md](${viaMcp.signed_url})`);
+  assert.equal(stored.get(viaMcp.path).toString("utf8"), draft);
+
+  const raw = await call({ method: "POST", url: "/api/uploads", body: Buffer.from(draft),
+    headers: { ...auth, "content-type": "text/markdown; charset=utf-8", "x-filename": encodeURIComponent("report.md") } });
+  assert.equal(raw.statusCode, 201, raw.body);
+  assert.equal(JSON.parse(raw.body).filename, "report.md");
+  const json = await call({ method: "POST", url: "/api/uploads", headers: auth, body: { content_type: "text/markdown", content: draft } });
+  assert.equal(json.statusCode, 201, json.body);
+  assert.equal(JSON.parse(json.body).filename, "draft.md");
+
+  const empty = await call({ method: "POST", url: "/api/uploads", headers: auth, body: { content_type: "text/markdown", content: "  " } });
+  assert.equal(empty.statusCode, 400);
+  const big = await call({ method: "POST", url: "/api/uploads", headers: auth, body: { content_type: "text/markdown", content: "a".repeat(1024 * 1024 + 1) } });
+  assert.equal(big.statusCode, 413);
+
+  const signedPath = new URL(viaMcp.signed_url).pathname + new URL(viaMcp.signed_url).search;
+  const served = await call({ method: "GET", url: signedPath });
+  assert.equal(served.statusCode, 200);
+  assert.equal(served.body, draft);
+  assert.equal(served.headers["content-type"], "text/plain; charset=utf-8");
+  assert.equal(served.headers["x-content-type-options"], "nosniff");
+  assert.match(served.headers["content-security-policy"], /sandbox/);
+  const unsigned = await call({ method: "GET", url: `/api/uploads/${viaMcp.path}` });
+  assert.equal(unsigned.statusCode, 401);
 });

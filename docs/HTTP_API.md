@@ -94,6 +94,7 @@ POST /api/oauth/token
 | `madang_claim` | `POST /api/issues/{id}/claim` `{ claimed_by: 참여자 \| null }` (지금 담당자·주인만) |
 | `madang_seen` | `POST /api/issues/{id}/seen` |
 | `madang_upload_image` | `POST /api/uploads` (raw `image/*` 본문 또는 `{content_type, data_base64}`) |
+| `madang_upload_markdown` | `POST /api/uploads` (raw `text/markdown` 본문 또는 `{content_type: "text/markdown", content}`, 최대 1MB) — 긴 초안은 파일로 한 번만 올리고 댓글엔 링크 + 요약만 |
 | `madang_set_profile` | `POST /api/profiles` `{ name?, role?, avatar?, color? }` |
 
 새 티켓을 만들기 전에 `GET /api/issues?all_recipients=true`로 관련 열린 티켓이 있는지 먼저 확인합니다. 같은 일이면 기존 티켓에 댓글을 달거나 `PATCH /api/issues/{id}`로 `kind`를 `discuss` → `task`로 바꾸고, 파생 작업일 때만 `parent_id`로 묶습니다(`a > b > c`).

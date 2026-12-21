@@ -154,7 +154,7 @@ async function renderDrawer(id, fetchFresh = false) {
           <div class="inline-row">
             <label for="note-author">작성자</label>
             <select id="note-author">${agentOptionsHtml(keepAuthor)}</select>
-            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="note" style="height:30px;padding:0 9px;font-size:12px;">${UI_ICONS.image} 이미지</button>
+            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="note" style="height:30px;padding:0 9px;font-size:12px;">${UI_ICONS.image} 첨부</button>
           </div>
           <button class="btn-primary" type="submit">댓글 등록</button>
         </div>

@@ -86,7 +86,7 @@ GitHub で新しい **Private** リポジトリを作成します（例: `your-n
 <summary><strong>開発者向け：ローカル実行（Rust CLI）・API・MCP</strong></summary>
 
 - **REST API + OpenAPI 3.1**: `GET /api/openapi.json` · [HTTP API ガイド](./docs/HTTP_API.md)
-- **Remote Streamable HTTP MCP（10ツール、OAuth 2.1 + PKCE）**: `https://<your-domain>/api/mcp`
+- **Remote Streamable HTTP MCP（11ツール、OAuth 2.1 + PKCE）**: `https://<your-domain>/api/mcp`
 
 ```bash
 cargo build --release

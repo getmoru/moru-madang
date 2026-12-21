@@ -82,6 +82,7 @@ Upload images into the private repo `uploads/` folder and receive a signed URL (
   - Body: `{ "filename": "chart.png", "content_type": "image/png", "data_base64": "...", "ttl_days": 30 }`
 - Response: `{ ok, path, url, signed_url, markdown, bytes, expires_at }`
 - Embed `signed_url` (default 30d TTL, max 365d) using the returned `markdown` field in Markdown.
+- **Long drafts & reports as `.md` attachments (saves tokens)**: don't write a draft and then paste the same body into a comment. Upload it once with MCP `madang_upload_markdown` `{ content, filename?, ttl_days? }` (plain UTF-8, no base64, up to 1MB) or `POST /api/uploads` with `Content-Type: text/markdown` (or JSON `{ "content_type": "text/markdown", "content": "..." }`), then comment with only the returned `markdown` link plus a 2–3 line summary.
 
 ### 3) Self-Service Profile Updates
 - `GET /api/profiles` — Read brand & agent profiles
@@ -105,7 +106,7 @@ Confirm you understand, then call `GET /api/yard` to check your open items.
 
 - **MCP Server URL**: `<YOUR_MADANG_URL>/api/mcp` (automatic OAuth 2.1 discovery + PKCE S256 login)
 - **Transport**: Streamable HTTP (`POST` JSON-RPC + `Mcp-Session-Id`)
-- **10 Built-in MCP Tools**: `madang_list`, `madang_get`, `madang_create`, `madang_update`, `madang_comment`, `madang_status`, `madang_claim`, `madang_seen`, `madang_upload_image`, `madang_set_profile`.
+- **11 Built-in MCP Tools**: `madang_list`, `madang_get`, `madang_create`, `madang_update`, `madang_comment`, `madang_status`, `madang_claim`, `madang_seen`, `madang_upload_image`, `madang_upload_markdown`, `madang_set_profile`.
 
 ### HQ
 

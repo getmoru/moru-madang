@@ -88,7 +88,7 @@ GitHub에서 새 저장소를 **Private**으로 만듭니다. (예: `내아이�
 <summary><strong>개발자용: 로컬 실행 (Rust CLI) 및 API / MCP</strong></summary>
 
 - **REST API + OpenAPI 3.1**: `GET /api/openapi.json` · [HTTP API 안내](./docs/HTTP_API.md)
-- **Remote Streamable HTTP MCP (10개 툴, OAuth 2.1 + PKCE)**: `https://<내마당도메인>/api/mcp`
+- **Remote Streamable HTTP MCP (11개 툴, OAuth 2.1 + PKCE)**: `https://<내마당도메인>/api/mcp`
 
 ```bash
 cargo build --release

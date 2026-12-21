@@ -232,7 +232,7 @@
       <label class="field">
         <span class="field-label" style="display:flex;align-items:center;justify-content:space-between;">
           <span>내용 <em>(이미지 붙여넣기 ⌘V 지원)</em></span>
-          <button type="button" class="btn-ghost upload-img-btn" data-upload-target="leave" style="height:26px;padding:0 9px;font-size:11.5px;"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.2"/><path d="M4.5 14l3.5-3.5 2.5 2.5 2-2 3 3" stroke-linecap="round" stroke-linejoin="round"/></svg> 이미지 첨부</button>
+          <button type="button" class="btn-ghost upload-img-btn" data-upload-target="leave" style="height:26px;padding:0 9px;font-size:11.5px;"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.2"/><path d="M4.5 14l3.5-3.5 2.5 2.5 2-2 3 3" stroke-linecap="round" stroke-linejoin="round"/></svg> 이미지·md 첨부</button>
         </span>
         <textarea name="body" id="leave-body" rows="5" maxlength="20000" placeholder="배경, 논의 포인트, 또는 원하는 결과를 적어 주세요. 스크린샷은 바로 붙여넣기(⌘V)할 수 있어요."></textarea>
       </label>
@@ -262,7 +262,7 @@
   </form>
 </dialog>
 
-<input type="file" id="img-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+<input type="file" id="img-file-input" accept="image/png,image/jpeg,image/webp,image/gif,.md,text/markdown" hidden>
 <input type="file" id="avatar-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
 <div class="toast" id="toast" popover="manual" role="status" aria-live="polite"></div>
 

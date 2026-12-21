@@ -513,6 +513,19 @@ function mcpTools() {
       },
     },
     {
+      name: "madang_upload_markdown",
+      description: "Attach a Markdown (.md) file, such as a long draft or report, to Madang. Send the text once as UTF-8 (max 1MB, no base64); it is stored in the private GitHub repo uploads/ folder and you get a signed link that opens inside and outside Madang. Then post only the returned `markdown` link plus a few-line summary with madang_comment or madang_create instead of pasting the whole draft again.",
+      inputSchema: {
+        type: "object",
+        required: ["content"],
+        properties: {
+          content: { type: "string", description: "Markdown text (UTF-8, max 1MB)" },
+          filename: { type: "string", description: "Optional file name shown as the link label (e.g. draft.md)" },
+          ttl_days: { type: "integer", description: "Signed URL validity in days (1-365, default 30)" },
+        },
+      },
+    },
+    {
       name: "madang_set_profile",
       description: "Set your own display name, role, color, or avatar image URL/emoji on the Madang board.",
       inputSchema: {
@@ -552,7 +565,7 @@ export function toCompactSummary(issue, childCounts = null, byId = null) {
   };
 }
 
-async function runMcpTool(cfg, callerAgent, name, args = {}) {
+async function runMcpTool(cfg, callerAgent, name, args = {}, originUrl = null) {
   const actor = callerAgent || "owner";
   if (name === "madang_list") {
     const raw = await fetchYardIssues(cfg,args.updated_since);
@@ -617,7 +630,10 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     return toIssueView(await mutate(cfg,id,actor,name.slice(7),args,args.if_match));
   }
   if (name === "madang_upload_image") {
-    return uploadImageToGitHub(cfg, actor, args, getAuthConfig().secret, null);
+    return uploadImageToGitHub(cfg, actor, args, getAuthConfig().secret, originUrl);
+  }
+  if (name === "madang_upload_markdown") {
+    return uploadMarkdownToGitHub(cfg, actor, args, getAuthConfig().secret, originUrl);
   }
   if (name === "madang_set_profile") {
     return updateProfilesInGitHub(cfg, actor, args, true);
@@ -639,6 +655,9 @@ const IMAGE_TYPE_BY_EXT = {
   webp: "image/webp",
   gif: "image/gif",
 };
+const MARKDOWN_UPLOAD_TYPES = new Set(["text/markdown", "text/x-markdown"]);
+const MAX_MARKDOWN_UPLOAD_BYTES = 1024 * 1024;
+const MARKDOWN_SERVE_TYPE = "text/plain; charset=utf-8";
 const MAX_BASE64_UPLOAD_BYTES = 3 * 1024 * 1024; // ~4.1MB base64 (safely under Vercel 4.5MB limit)
 const MAX_BINARY_UPLOAD_BYTES = Math.floor(4.2 * 1024 * 1024);
 const DEFAULT_UPLOAD_TTL_DAYS = 30;
@@ -663,24 +682,16 @@ export function sanitizeUploadPath(rawPath) {
   if (!cleaned.startsWith("uploads/") || cleaned.includes("..")) return null;
   if (!/^uploads\/[A-Za-z0-9._/-]+$/.test(cleaned)) return null;
   const ext = cleaned.split(".").pop()?.toLowerCase() || "";
+  if (ext === "md") return { path: cleaned, contentType: MARKDOWN_SERVE_TYPE, kind: "markdown" };
   if (!IMAGE_TYPE_BY_EXT[ext]) return null;
   return { path: cleaned, contentType: IMAGE_TYPE_BY_EXT[ext] };
 }
 
-async function uploadImageBytesToGitHub(cfg, actor, rawType, buf, filename, secret, originUrl, ttlDays) {
-  const ext = IMAGE_EXT_BY_TYPE[String(rawType || "").trim().toLowerCase()];
-  if (!ext) {
-    throw Object.assign(new Error("지원하는 이미지 형식은 PNG, JPEG, WebP, GIF입니다"), { statusCode: 400 });
-  }
-  const now = new Date();
-  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
-  const rand = crypto.randomBytes(6).toString("hex");
-  const repoPath = `uploads/${ym}/${Date.now()}-${rand}.${ext}`;
-  const safeAlt = String(filename || "image")
-    .replace(/\.[^.]+$/, "")
-    .replace(/[\[\]\r\n]/g, "")
-    .trim()
-    .slice(0, 60) || "image";
+function requestOrigin(req) {
+  return `${isHttps(req) ? "https" : "http"}://${req.headers?.host || "madang.getmoru.com"}`;
+}
+
+async function putUploadAndSign(cfg, actor, repoPath, buf, secret, originUrl, ttlDays) {
   await ghFetch(cfg, `/contents/${repoPath}`, {
     method: "PUT",
     body: JSON.stringify({
@@ -694,6 +705,65 @@ async function uploadImageBytesToGitHub(cfg, actor, rawType, buf, filename, secr
   const relPath = `/api/uploads/${repoPath}`;
   const signedRel = `${relPath}?exp=${exp}&sig=${sig}`;
   const signedUrl = originUrl ? `${originUrl}${signedRel}` : signedRel;
+  return { relPath, signedUrl, exp };
+}
+
+function newUploadRepoPath(ext) {
+  const now = new Date();
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  const rand = crypto.randomBytes(6).toString("hex");
+  return `uploads/${ym}/${Date.now()}-${rand}.${ext}`;
+}
+
+export function markdownAttachmentLabel(filename) {
+  let name = String(filename || "");
+  try { name = decodeURIComponent(name); } catch { /* keep raw */ }
+  name = name.replace(/[\[\]\r\n()]/g, "").replace(/\.(md|markdown)$/i, "").trim().slice(0, 60) || "draft";
+  return `${name}.md`;
+}
+
+async function uploadMarkdownBytesToGitHub(cfg, actor, buf, filename, secret, originUrl, ttlDays) {
+  if (!buf.length || !buf.toString("utf8").trim()) {
+    throw Object.assign(new Error("마크다운 내용이 비어 있습니다"), { statusCode: 400 });
+  }
+  if (buf.length > MAX_MARKDOWN_UPLOAD_BYTES) {
+    throw Object.assign(new Error("마크다운 파일은 최대 1MB까지 올릴 수 있습니다"), { statusCode: 413 });
+  }
+  if (buf.includes(0)) {
+    throw Object.assign(new Error("마크다운은 UTF-8 텍스트여야 합니다"), { statusCode: 400 });
+  }
+  const repoPath = newUploadRepoPath("md");
+  const label = markdownAttachmentLabel(filename);
+  const { relPath, signedUrl, exp } = await putUploadAndSign(cfg, actor, repoPath, buf, secret, originUrl, ttlDays);
+  return {
+    ok: true,
+    path: repoPath,
+    url: relPath,
+    signed_url: signedUrl,
+    expires_at: exp,
+    bytes: buf.length,
+    filename: label,
+    markdown: `[📎 ${label}](${signedUrl})`,
+  };
+}
+
+async function uploadMarkdownToGitHub(cfg, actor, body, secret, originUrl) {
+  const content = typeof body.content === "string" ? body.content : "";
+  return uploadMarkdownBytesToGitHub(cfg, actor, Buffer.from(content, "utf8"), body.filename, secret, originUrl, body.ttl_days);
+}
+
+async function uploadImageBytesToGitHub(cfg, actor, rawType, buf, filename, secret, originUrl, ttlDays) {
+  const ext = IMAGE_EXT_BY_TYPE[String(rawType || "").trim().toLowerCase()];
+  if (!ext) {
+    throw Object.assign(new Error("지원하는 이미지 형식은 PNG, JPEG, WebP, GIF입니다"), { statusCode: 400 });
+  }
+  const repoPath = newUploadRepoPath(ext);
+  const safeAlt = String(filename || "image")
+    .replace(/\.[^.]+$/, "")
+    .replace(/[\[\]\r\n]/g, "")
+    .trim()
+    .slice(0, 60) || "image";
+  const { relPath, signedUrl, exp } = await putUploadAndSign(cfg, actor, repoPath, buf, secret, originUrl, ttlDays);
   return {
     ok: true,
     path: repoPath,
@@ -722,9 +792,9 @@ async function uploadImageToGitHub(cfg, actor, body, secret, originUrl) {
   return uploadImageBytesToGitHub(cfg, actor, body.content_type, buf, body.filename, secret, originUrl, body.ttl_days);
 }
 
-async function readRawBodyBuffer(req, maxBytes) {
+async function readRawBodyBuffer(req, maxBytes, tooLargeMessage = "이미지 크기가 4.2MB 한도를 초과했습니다") {
   if (Buffer.isBuffer(req.body)) {
-    if (req.body.length > maxBytes) throw Object.assign(new Error("이미지 크기가 4.2MB 한도를 초과했습니다"), { statusCode: 413 });
+    if (req.body.length > maxBytes) throw Object.assign(new Error(tooLargeMessage), { statusCode: 413 });
     return req.body;
   }
   const chunks = [];
@@ -732,7 +802,7 @@ async function readRawBodyBuffer(req, maxBytes) {
   for await (const chunk of req) {
     const b = Buffer.from(chunk);
     total += b.length;
-    if (total > maxBytes) throw Object.assign(new Error("이미지 크기가 4.2MB 한도를 초과했습니다"), { statusCode: 413 });
+    if (total > maxBytes) throw Object.assign(new Error(tooLargeMessage), { statusCode: 413 });
     chunks.push(b);
   }
   return Buffer.concat(chunks);
@@ -1141,7 +1211,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
       const toolArgs = rpc.params?.arguments || {};
       try {
         const cfg = getRepoConfig();
-        const data = await runMcpTool(cfg, bearerAgent, toolName, toolArgs);
+        const data = await runMcpTool(cfg, bearerAgent, toolName, toolArgs, ctx.originUrl || null);
         return {
           jsonrpc: "2.0",
           id,
@@ -1167,7 +1237,7 @@ async function handleMcpPost(req, res, bearerAgent) {
   } catch {
     return sendJson(res, 400, rpcError(null, -32700, "Parse error"));
   }
-  const ctx = { initialized: false, protocolVersion: null };
+  const ctx = { initialized: false, protocolVersion: null, originUrl: requestOrigin(req) };
   const isBatch = Array.isArray(body);
   if (isBatch && body.length === 0) {
     return sendJson(res, 400, rpcError(null, -32600, "Invalid Request: empty batch"));
@@ -1284,7 +1354,8 @@ function openApiSpec(req) {
             signed_url: { type: "string", description: "HMAC-signed URL viewable outside Madang until expires_at" },
             expires_at: { type: "integer" },
             bytes: { type: "integer" },
-            markdown: { type: "string" },
+            filename: { type: "string", description: "Link label for Markdown uploads" },
+            markdown: { type: "string", description: "Ready-to-paste image embed or Markdown file link" },
           },
         },
       },
@@ -1528,18 +1599,19 @@ function workspacePaths() {
       "/api/uploads": {
         post: {
           operationId: "uploadImage",
-          summary: "Upload PNG/JPEG/WebP/GIF to private GitHub repo uploads/ (JSON base64 up to 3MB, or raw image/* binary up to 4.2MB). Returns signed_url viewable outside Madang.",
+          summary: "Upload PNG/JPEG/WebP/GIF (JSON base64 up to 3MB, or raw image/* binary up to 4.2MB) or a Markdown file (raw text/markdown or JSON {content_type:\"text/markdown\", content}, up to 1MB) to private GitHub repo uploads/. Returns signed_url viewable outside Madang.",
           requestBody: {
             required: true,
             content: {
               "application/json": {
                 schema: {
                   type: "object",
-                  required: ["content_type", "data_base64"],
+                  required: ["content_type"],
                   properties: {
                     filename: { type: "string" },
-                    content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/webp", "image/gif"] },
-                    data_base64: { type: "string", description: "Base64-encoded bytes (max 3MB decoded)" },
+                    content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/webp", "image/gif", "text/markdown"] },
+                    data_base64: { type: "string", description: "Base64-encoded image bytes (max 3MB decoded); required for images" },
+                    content: { type: "string", description: "UTF-8 Markdown text (max 1MB); required for text/markdown" },
                     ttl_days: { type: "integer", description: "Signed URL TTL in days (1-365, default 30)" },
                   },
                 },
@@ -1548,18 +1620,19 @@ function workspacePaths() {
               "image/jpeg": { schema: { type: "string", format: "binary" } },
               "image/webp": { schema: { type: "string", format: "binary" } },
               "image/gif": { schema: { type: "string", format: "binary" } },
+              "text/markdown": { schema: { type: "string", description: "Raw UTF-8 Markdown up to 1MB (optional X-Filename, X-Ttl-Days headers)" } },
             },
           },
           responses: {
-            "201": { description: "Uploaded image metadata + signed_url + markdown" },
-            "413": { description: "Payload exceeds 3MB (base64) or 4.2MB (binary) limit" },
+            "201": { description: "Uploaded file metadata + signed_url + markdown (image embed, or a link for .md files)" },
+            "413": { description: "Payload exceeds 3MB (base64), 4.2MB (binary image) or 1MB (Markdown) limit" },
           },
         },
       },
       "/api/uploads/{path}": {
         get: {
           operationId: "getUploadedImage",
-          summary: "Serve an uploaded image from the private repo (authorized via cookie, Bearer token, or valid ?exp=...&sig=... signed URL)",
+          summary: "Serve an uploaded image or Markdown file (as text/plain) from the private repo (authorized via cookie, Bearer token, or valid ?exp=...&sig=... signed URL)",
           security: [],
           parameters: [
             { name: "path", in: "path", required: true, schema: { type: "string" } },
@@ -1567,7 +1640,7 @@ function workspacePaths() {
             { name: "sig", in: "query", required: false, schema: { type: "string" } },
           ],
           responses: {
-            "200": { description: "Image bytes" },
+            "200": { description: "Image bytes or Markdown text" },
             "401": { description: "Unauthorized (missing login or invalid/expired signature)" },
           },
         },
@@ -2104,7 +2177,7 @@ export default async function handler(req, res) {
       return sendRedirect(res, "/");
     }
 
-    const originUrl = `${isHttps(req) ? "https" : "http"}://${req.headers?.host || "madang.getmoru.com"}`;
+    const originUrl = requestOrigin(req);
 
     if (method === "GET" && pathname === "/api/openapi.json") {
       return sendJson(res, 200, openApiSpec(req));
@@ -2412,7 +2485,7 @@ export default async function handler(req, res) {
     if (method === "GET" && pathname.startsWith("/api/uploads/")) {
       const subPath = pathname.slice("/api/uploads/".length);
       const info = sanitizeUploadPath(subPath);
-      if (!info) return sendJson(res, 400, { error: "잘못된 이미지 경로입니다" });
+      if (!info) return sendJson(res, 400, { error: "잘못된 첨부 경로입니다" });
       const sigOk = verifyUploadSignature(
         info.path,
         url.searchParams.get("exp"),
@@ -2431,11 +2504,17 @@ export default async function handler(req, res) {
           "User-Agent": "moru-madang-vercel",
         },
       });
-      if (ghRes.status === 404) return sendJson(res, 404, { error: "이미지를 찾을 수 없습니다" });
-      if (!ghRes.ok) return sendJson(res, 502, { error: `이미지 로드 실패 (${ghRes.status})` });
+      if (ghRes.status === 404) return sendJson(res, 404, { error: "첨부 파일을 찾을 수 없습니다" });
+      if (!ghRes.ok) return sendJson(res, 502, { error: `첨부 파일 로드 실패 (${ghRes.status})` });
       const bytes = Buffer.from(await ghRes.arrayBuffer());
       res.statusCode = 200;
       res.setHeader("Content-Type", info.contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      if (info.kind === "markdown") {
+        // Uploaded text is untrusted: show it as plain text, never as an active document.
+        res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
+        res.setHeader("Content-Disposition", `inline; filename="${info.path.split("/").pop()}"`);
+      }
       res.setHeader("Cache-Control", sigOk ? "public, max-age=3600" : "private, max-age=3600");
       return res.end(bytes);
     }
@@ -2584,7 +2663,12 @@ export default async function handler(req, res) {
         const actor = bearerAgent || "owner";
         const ct = String(req.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
         let uploaded;
-        if (IMAGE_EXT_BY_TYPE[ct]) {
+        if (MARKDOWN_UPLOAD_TYPES.has(ct)) {
+          const buf = await readRawBodyBuffer(req, MAX_MARKDOWN_UPLOAD_BYTES, "마크다운 파일은 최대 1MB까지 올릴 수 있습니다");
+          const fname = req.headers?.["x-filename"] || url.searchParams.get("filename") || "draft.md";
+          const ttlDays = req.headers?.["x-ttl-days"] || url.searchParams.get("ttl_days");
+          uploaded = await uploadMarkdownBytesToGitHub(cfg, actor, buf, fname, auth.secret, originUrl, ttlDays);
+        } else if (IMAGE_EXT_BY_TYPE[ct]) {
           const buf = await readRawBodyBuffer(req, MAX_BINARY_UPLOAD_BYTES);
           if (!buf.length) return sendJson(res, 400, { error: "이미지 데이터가 비어 있습니다" });
           const fname = req.headers?.["x-filename"] || "image";
@@ -2592,7 +2676,9 @@ export default async function handler(req, res) {
           uploaded = await uploadImageBytesToGitHub(cfg, actor, ct, buf, fname, auth.secret, originUrl, ttlDays);
         } else {
           const body = await readJsonBody(req);
-          uploaded = await uploadImageToGitHub(cfg, actor, body, auth.secret, originUrl);
+          uploaded = MARKDOWN_UPLOAD_TYPES.has(String(body.content_type || "").trim().toLowerCase())
+            ? await uploadMarkdownToGitHub(cfg, actor, body, auth.secret, originUrl)
+            : await uploadImageToGitHub(cfg, actor, body, auth.secret, originUrl);
         }
         return sendJson(res, 201, uploaded);
       }
