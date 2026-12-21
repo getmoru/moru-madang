@@ -17,8 +17,8 @@ function renderInlineMd(raw) {
   s = s.replace(/!\[([^\]]*)\]\(((?:\/api\/uploads\/|https?:\/\/)[^)\s]+)\)/g, (_, alt, url) => {
     return `<a class="md-img-link" href="${url}" target="_blank" rel="noopener"><img class="md-img" src="${url}" alt="${alt || "image"}" loading="lazy"></a>`;
   });
-  // Markdown links: [text](https://...)
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) => {
+  // Markdown links: [text](https://... or /api/uploads/... attachments)
+  s = s.replace(/\[([^\]]+)\]\(((?:\/api\/uploads\/|https?:\/\/)[^)\s]+)\)/g, (_, label, url) => {
     return `<a class="md-link" href="${url}" target="_blank" rel="noopener">${label}</a>`;
   });
   s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>");
@@ -176,8 +176,42 @@ function renderRichText(raw) {
   return out.join("");
 }
 
+function isMarkdownFile(file) {
+  return /\.(md|markdown)$/i.test(file.name || "") || /^text\/(x-)?markdown$/i.test(file.type || "");
+}
+
+async function uploadMarkdownFile(file, textarea) {
+  if (file.size > 1024 * 1024) {
+    toast("md 파일은 최대 1MB까지 첨부할 수 있습니다", "err");
+    return;
+  }
+  toast("md 파일 첨부 중...");
+  try {
+    const resp = await fetch("/api/uploads", {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/markdown",
+        "X-Filename": encodeURIComponent(file.name || "draft.md"),
+      },
+      body: file,
+    });
+    if (resp.status === 401) { location.href = "/login"; return; }
+    const res = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(res.error || `첨부 실패 (${resp.status})`);
+    const insert = `\n${res.markdown}\n`;
+    const start = textarea.selectionStart ?? textarea.value.length;
+    const end = textarea.selectionEnd ?? textarea.value.length;
+    textarea.value = textarea.value.slice(0, start) + insert + textarea.value.slice(end);
+    textarea.focus();
+    toast("md 파일을 첨부했습니다 (서명 링크 포함)");
+  } catch (err) {
+    toast(`첨부 실패: ${err.message}`, "err");
+  }
+}
+
 async function uploadImageFile(file, textarea) {
   if (!file || !textarea) return;
+  if (isMarkdownFile(file)) return uploadMarkdownFile(file, textarea);
   if (file.size > 4.2 * 1024 * 1024) {
     toast("이미지는 최대 4.2MB까지 업로드할 수 있습니다", "err");
     return;

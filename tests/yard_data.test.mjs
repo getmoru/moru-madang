@@ -631,3 +631,12 @@ test("web UI populates project suggestions from HQ registered projects and issue
   assert.doesNotMatch(datalistHtml, /keyflow/);
   assert.doesNotMatch(datalistHtml, /presentation/);
 });
+
+test("rich text links Madang md attachments and keeps image embeds", () => {
+  const source = readFileSync(new URL("../src/web/assets/yard-rich-text.js", import.meta.url), "utf8");
+  const { renderInlineMd } = runInNewContext(`${source}\n({ renderInlineMd })`, {});
+  const link = renderInlineMd("[📎 draft.md](/api/uploads/2026-12/1-abc.md?exp=1&sig=x)");
+  assert.match(link, /<a class="md-link" href="\/api\/uploads\/2026-12\/1-abc\.md\?exp=1&amp;sig=x" target="_blank" rel="noopener">📎 draft\.md<\/a>/);
+  assert.match(renderInlineMd("![chart](/api/uploads/2026-12/1-abc.png)"), /<img class="md-img"/);
+  assert.doesNotMatch(renderInlineMd("[x](javascript:alert(1))"), /<a /);
+});

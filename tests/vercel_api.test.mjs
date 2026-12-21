@@ -11,6 +11,7 @@ import handler, {
   decodeIssueBody,
   encodeIssueBody,
   listAgents,
+  markdownAttachmentLabel,
   REGISTERED_API_PATHS,
   sanitizeUploadPath,
   signSession,
@@ -184,7 +185,7 @@ test("remote MCP endpoint enforces auth and responds to initialize and tools/lis
   );
   assert.equal(r2.statusCode, 200);
   const toolsRes = JSON.parse(r2.body);
-  assert.equal(toolsRes.result.tools.length, 10);
+  assert.equal(toolsRes.result.tools.length, 11);
   assert.equal(toolsRes.result.tools[0].name, "madang_list");
 
   delete process.env.MADANG_AGENT_TOKENS;
@@ -272,7 +273,7 @@ test("Claude custom connector: path token (legacy mode), session id, batch, list
   });
   assert.match(sse.headers["content-type"], /text\/event-stream/);
   assert.match(sse.body, /^event: message\ndata: \{.*\}\n\n$/s);
-  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 10);
+  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 11);
 
   // GET -> 405 with Allow; DELETE -> 204; OPTIONS -> 204 with CORS headers
   const get = await call({ method: "GET", url: base });
@@ -525,6 +526,18 @@ test("sanitizeUploadPath allows valid uploads/ images and rejects traversal or n
   assert.equal(sanitizeUploadPath("uploads/../secret.png"), null);
   assert.equal(sanitizeUploadPath("src/index.js"), null);
   assert.equal(sanitizeUploadPath("uploads/2026-12/file.svg"), null);
+  assert.deepEqual(sanitizeUploadPath("uploads/2026-12/123-abc.md"), {
+    path: "uploads/2026-12/123-abc.md",
+    contentType: "text/plain; charset=utf-8",
+    kind: "markdown",
+  });
+  assert.equal(sanitizeUploadPath("uploads/2026-12/page.html"), null);
+});
+
+test("markdown attachment labels are decoded, bracket-safe and always end in .md", () => {
+  assert.equal(markdownAttachmentLabel(encodeURIComponent("초안 v2.md")), "초안 v2.md");
+  assert.equal(markdownAttachmentLabel("a[b](c).markdown"), "abc.md");
+  assert.equal(markdownAttachmentLabel(""), "draft.md");
 });
 
 test("openapi paths stay strictly in sync with REGISTERED_API_PATHS (drift guard)", async () => {
@@ -534,6 +547,7 @@ test("openapi paths stay strictly in sync with REGISTERED_API_PATHS (drift guard
   const spec = JSON.parse(r.body);
   assert.deepEqual(Object.keys(spec.paths).sort(), [...REGISTERED_API_PATHS].sort());
   assert.ok(spec.paths["/api/uploads"].post.requestBody.content["image/gif"]);
+  assert.ok(spec.paths["/api/uploads"].post.requestBody.content["text/markdown"]);
   assert.ok(spec.components.schemas.IssueView.properties.last_comment_author);
   assert.ok(spec.components.schemas.IssueView.properties.area);
   assert.ok(spec.paths["/api/yard/list"].get.parameters.some(p => p.name === "assignee"));

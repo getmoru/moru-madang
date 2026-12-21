@@ -181,7 +181,7 @@ async function renderLounge() {
           <div class="inline-row">
             <label for="lounge-author">말하는 쪽</label>
             <select id="lounge-author">${agentOptionsHtml(keepAuthor)}</select>
-            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="lounge" style="height:30px;padding:0 9px;font-size:12px;">${UI_ICONS.image} 이미지</button>
+            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="lounge" style="height:30px;padding:0 9px;font-size:12px;">${UI_ICONS.image} 첨부</button>
           </div>
           <button class="btn-primary" type="submit">보내기</button>
         </div>
