@@ -512,3 +512,209 @@ test("Apps Script reads a separate outbox document, prunes posted answers and tr
   state.set("MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "bridge", token: "t", inboxComments: -1 }]));
   assert.throws(() => context.syncMadangDocs(), /Invalid MADANG_ORIGIN or MADANG_DOCS_LINKS/);
 });
+
+// A small Docs model: tables use private-use characters and \uFFFC is an image or smart chip.
+function table(...rows) {
+  return `\uE000${rows.map(row => `\uE001${row.map(cell => `\uE002${cell}\n`).join("")}`).join("")}\uE003`;
+}
+
+function docsContent(text, offset = 0) {
+  const content = [];
+  let at = 0;
+  const paragraph = (from, until) => {
+    const elements = text.slice(from, until).match(/\uFFFC|[^\uFFFC]+/g).map(value => {
+      const startIndex = offset + from;
+      from += value.length;
+      return { startIndex, endIndex: offset + from, ...(value === "\uFFFC" ? { richLink: {} } : { textRun: { content: value } }) };
+    });
+    return { startIndex: elements[0].startIndex, endIndex: offset + until, paragraph: { elements } };
+  };
+  while (at < text.length) {
+    if (text[at] === "\uE000") {
+      const until = text.indexOf("\uE003", at) + 1;
+      const tableRows = [];
+      let cursor = at + 1;
+      for (const row of text.slice(at + 2, until - 1).split("\uE001")) {
+        cursor++;
+        tableRows.push({ tableCells: row.slice(1).split("\uE002").map(cell => {
+          const start = ++cursor;
+          cursor += cell.length;
+          return { content: docsContent(cell, offset + start) };
+        }) });
+      }
+      content.push({ startIndex: offset + at, endIndex: offset + until, table: { tableRows } });
+      at = until;
+    } else {
+      const until = text.indexOf("\n", at) + 1;
+      content.push(paragraph(at, until));
+      at = until;
+    }
+  }
+  return content;
+}
+
+function docsHarness(texts, link) {
+  const docs = Object.fromEntries(Object.entries(texts).map(([id, text]) => [id, { text, revision: 1, ranges: {}, modified: 1 }]));
+  const state = new Map([
+    ["MADANG_ORIGIN", "https://madang.test"],
+    ["MADANG_DOCS_LINKS", JSON.stringify([{ agent: "gemini", token: "docs-gemini", ...link }])],
+  ]);
+  const harness = { docs, posts: [], inboxReads: 0, rejects: () => false, loseMarkers: false, unreachable: new Set() };
+  const reply = body => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(body) });
+  const context = vm.createContext({
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    Utilities: { getUuid: randomUUID, formatDate: () => "2026-12-24 15:30", computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: key => state.get(key), setProperty: (key, value) => state.set(key, value) }) },
+    DriveApp: { getFileById: id => {
+      if (harness.unreachable.has(id)) throw new Error("No access");
+      return { getLastUpdated: () => new Date(docs[id].modified) };
+    } },
+    Docs: { Documents: {
+      get(id) {
+        const { text, ranges, revision } = docs[id];
+        return { body: { content: [{ sectionBreak: {} }, ...docsContent(text, 1)] }, namedRanges: structuredClone(ranges), revisionId: String(revision) };
+      },
+      batchUpdate({ requests, writeControl }, id) {
+        const doc = docs[id];
+        assert.equal(writeControl.requiredRevisionId, String(doc.revision));
+        if (harness.loseMarkers && requests.some(request => request.insertText)) throw new Error("Revision conflict");
+        const edit = (from, until, value) => {
+          for (const { namedRanges: [{ ranges: [range] }] } of Object.values(doc.ranges)) {
+            if (range.startIndex >= until) for (const key of ["startIndex", "endIndex"]) range[key] += value.length - (until - from);
+          }
+          doc.text = doc.text.slice(0, from - 1) + value + doc.text.slice(until - 1);
+        };
+        for (const { createNamedRange, deleteNamedRange, deleteContentRange, insertText } of requests) {
+          if (createNamedRange) doc.ranges[createNamedRange.name] = { namedRanges: [{ ranges: [{ ...createNamedRange.range }] }] };
+          if (deleteNamedRange) delete doc.ranges[deleteNamedRange.name];
+          if (deleteContentRange) {
+            const { startIndex, endIndex } = deleteContentRange.range;
+            const removed = doc.text.slice(startIndex - 1, endIndex - 1);
+            assert.ok(endIndex <= doc.text.length && startIndex < endIndex, "final newline must stay");
+            assert.equal(removed.split("\uE000").length, removed.split("\uE003").length, "tables are deleted whole");
+            edit(startIndex, endIndex, "");
+          }
+          if (insertText) {
+            const { index } = insertText.location;
+            const before = doc.text.slice(0, index - 1);
+            assert.ok(before.lastIndexOf("\uE000") <= before.lastIndexOf("\uE003") && doc.text[index - 1] !== "\uE000", "text goes inside a paragraph");
+            edit(index, index, insertText.text);
+          }
+        }
+        doc.revision++;
+        doc.modified++;
+      },
+    } },
+    UrlFetchApp: { fetch(url, options) {
+      if (options.payload) {
+        const entry = JSON.parse(options.payload);
+        if (harness.rejects(entry)) return { getResponseCode: () => 409 };
+        harness.posts.push(entry);
+        return reply({ ok: true });
+      }
+      harness.inboxReads++;
+      if (url.includes("updated_since=")) return reply({ unchanged: true, cursor: "next" });
+      return reply({ inbox: [{ id: 9, title: "받은 일", kind: "task", to: ["gemini"], body: "본문" }], cursor: "c1" });
+    } },
+  });
+  vm.runInContext(readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8"), context);
+  harness.sync = () => context.syncMadangDocs();
+  harness.edit = (id, from, to) => {
+    assert.ok(docs[id].text.includes(from), `missing ${JSON.stringify(from)}`);
+    docs[id].text = docs[id].text.replace(from, to);
+    docs[id].modified++;
+    docs[id].revision++;
+  };
+  harness.bodies = () => harness.posts.map(({ id, title, body }) => title === undefined ? [id, body] : [title, body]);
+  return harness;
+}
+
+const BRIDGE = "지시\n===== 받은 일 =====\n===== 보낸 답 =====\n";
+const REFRESHED = /받은 일 갱신: 2026-12-24 15:30 KST · 1건\n#9 받은 일/;
+
+test("Apps Script posts outbox tables as Markdown exactly once", () => {
+  const compare = table(["도구", "요금"], ["OpenCode\nGoose", "종량제 | API"], ["Vibe Pro", ""]);
+  const run = docsHarness({
+    bridge: BRIDGE + `#3 브리지 표\n${table(["a", "b"])}\n`,
+    queue: `안내\n${table(["안내", "표"])}\n#새글 초안\n소제목\n${compare}\n#7\n앞 글\n${compare}뒤 글\n#8 상자\n${table(["한 칸"], ["둘째\n줄"])}\n`,
+  }, { documentId: "bridge", outboxDocumentId: "queue" });
+  // The marker edit is lost once, so the next run repeats the same payloads under the same receipts.
+  run.loseMarkers = true;
+  assert.throws(run.sync, /Revision conflict/);
+  assert.doesNotMatch(run.docs.queue.text, /마당에 올림/);
+  run.loseMarkers = false;
+  run.sync();
+  const markdown = "| 도구 | 요금 |\n| --- | --- |\n| OpenCode / Goose | 종량제 ｜ API |\n| Vibe Pro |  |";
+  const expected = [
+    ["초안", `소제목\n\n${markdown}`],
+    [7, `앞 글\n\n${markdown}\n\n뒤 글`],
+    [8, "상자\n\n한 칸\n둘째\n줄"],
+    [3, "브리지 표\n\n| a | b |\n| --- | --- |"],
+  ];
+  assert.deepEqual(run.bodies(), [...expected, ...expected]);
+  assert.deepEqual(run.posts.slice(0, 4), run.posts.slice(4));
+  assert.equal(run.docs.queue.text,
+    `안내\n${table(["안내", "표"])}\n#새글 초안\n소제목\n${compare} (마당에 올림)\n#7\n앞 글\n${compare}뒤 글 (마당에 올림)\n#8 상자\n${table(["한 칸"], ["둘째\n줄"])} (마당에 올림)\n`);
+  assert.match(run.docs.bridge.text, REFRESHED);
+  run.docs.queue.modified++;
+  run.sync();
+  assert.equal(run.posts.length, 8);
+});
+
+test("Apps Script holds unreadable answers with a note, posts the rest, and posts a fixed answer once", () => {
+  const run = docsHarness({
+    bridge: BRIDGE + "#2 브리지 \uFFFC 답\n",
+    queue: `#1 첫 답\n#4 칩 \uFFFC 답\n끝 줄\n#5\n${table(["a", "그림 \uFFFC"])}\n#6\n${table(["a", "b"])}#새글\n${table(["제목", "표"])}\n#10 마지막 답\n`,
+  }, { documentId: "bridge", outboxDocumentId: "queue" });
+  assert.throws(run.sync, /document 1: replies outbox document #2 held, outbox document #3 held, outbox document #4 held, outbox document #5 held, 1 held$/);
+  assert.deepEqual(run.bodies(), [[1, "첫 답"], [10, "마지막 답"]]);
+  assert.match(run.docs.bridge.text, REFRESHED);
+  const chip = " (마당에 못 올림: 이미지나 스마트 칩을 지우고 글자나 링크로 적어 주세요)";
+  const held = `#1 첫 답 (마당에 올림)\n#4 칩 \uFFFC 답${chip}\n끝 줄\n#5${chip}\n${table(["a", "그림 \uFFFC"])}\n` +
+    `#6 (마당에 못 올림: 표 바로 아래에 빈 줄을 하나 넣어 주세요)\n${table(["a", "b"])}` +
+    `#새글 (마당에 못 올림: 새 글 제목을 #새글과 같은 줄에 적어 주세요)\n${table(["제목", "표"])}\n#10 마지막 답 (마당에 올림)\n`;
+  assert.equal(run.docs.queue.text, held);
+  assert.ok(run.docs.bridge.text.endsWith(`#2 브리지 \uFFFC 답${chip}\n`));
+
+  // The notes are written once, and after our own edit settles the run is skipped again.
+  assert.throws(run.sync, /held/);
+  run.sync();
+  assert.equal(run.docs.queue.text, held);
+  assert.equal(run.posts.length, 2);
+
+  // Fixed answers go out whole and without the note.
+  run.edit("queue", "칩 \uFFFC", "링크");
+  run.edit("queue", `${table(["a", "b"])}#새글`, `${table(["a", "b"])}\n#새글 새 제목`);
+  assert.throws(run.sync, /replies outbox document #2 held, 1 held$/);
+  assert.deepEqual(run.bodies().slice(2), [
+    [4, "링크 답\n끝 줄"],
+    [6, "| a | b |\n| --- | --- |"],
+    ["새 제목", "| 제목 | 표 |\n| --- | --- |"],
+  ]);
+  run.edit("bridge", "\uFFFC", "글자");
+  assert.throws(run.sync, /replies outbox document #1 held$/);
+  assert.deepEqual(run.bodies().at(-1), [2, "브리지 글자 답"]);
+  assert.ok(run.docs.bridge.text.endsWith("#2 브리지 글자 답 (마당에 올림)\n"));
+  assert.equal(run.docs.queue.text.match(/못 올림/g).length, 1);
+  assert.equal(run.posts.length, 6);
+});
+
+test("Apps Script refreshes the inbox even when the outbox document cannot be read or written", () => {
+  const run = docsHarness({ bridge: BRIDGE, queue: "#1 답\n" }, { documentId: "bridge", outboxDocumentId: "queue" });
+  run.unreachable.add("queue");
+  assert.throws(run.sync, /document 1: replies outbox document \(No access\)$/);
+  assert.match(run.docs.bridge.text, REFRESHED);
+  assert.equal(run.posts.length, 0);
+  // Nothing was saved, so the answer is picked up as soon as the document opens again.
+  run.unreachable.clear();
+  run.sync();
+  assert.deepEqual(run.bodies(), [[1, "답"]]);
+
+  // A rejected answer keeps its text; only an outdated note is removed.
+  run.edit("queue", "#1 답 (마당에 올림)\n", "#1 답 (마당에 올림)\n#2 칩 \uFFFC\n");
+  assert.throws(run.sync, /held/);
+  run.edit("queue", "\uFFFC", "글자");
+  run.rejects = entry => entry.id === 2;
+  assert.throws(run.sync, /replies outbox document #1$/);
+  assert.equal(run.docs.queue.text, "#1 답 (마당에 올림)\n#2 칩 글자\n");
+});
