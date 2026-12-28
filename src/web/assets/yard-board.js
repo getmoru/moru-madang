@@ -125,7 +125,7 @@ function renderCard(issue, hIdx = buildHierarchyIndex(state.yard?.issues || []))
   const childrenTray = renderCardChildrenTray(issue, hIdx);
   const cls = `card${issue.parent_id != null ? " is-child" : ""}${childrenTray ? " has-children" : ""}`;
 
-  return `<article class="${cls}" data-id="${issue.id}" tabindex="0" role="button" aria-label="#${issue.id} ${esc(t.text)}">
+  return `<article class="${cls}" draggable="${issue.area === "board" && !!issue.next?.length}" data-id="${issue.id}" tabindex="0" role="button" aria-label="#${issue.id} ${esc(t.text)}">
     ${parentBar}
     <div class="card-top">
       <span class="issue-no">#${issue.id}</span>
@@ -145,6 +145,7 @@ function renderCard(issue, hIdx = buildHierarchyIndex(state.yard?.issues || []))
 }
 
 function renderBoard() {
+  clearBoardDrag();
   const filtered = boardIssues().filter(matchesFilters);
   const stages = state.yard.stages.filter(s => state.showCancelled || s.status !== "cancelled");
   const board = $("#yard");
@@ -168,7 +169,7 @@ function renderBoard() {
       more = `<button class="more-btn" id="more-closed" type="button">완료된 일감 ${total - 6}개 더 보기</button>`;
     }
     const label = STAGE_LABELS[s.status] || s.forge_name;
-    return `<section class="col" aria-label="${esc(label)}">
+    return `<section class="col" data-stage="${esc(s.status)}" aria-label="${esc(label)}">
       <header class="col-head">
         <div class="col-title-wrap">
           <span class="status-dot st-${esc(s.status)}"></span>
@@ -238,3 +239,68 @@ function renderEditorial() {
     </div>
     <div class="board" style="--cols:${stages.length}">${cols}</div>`;
 }
+
+// Keep cards in their confirmed column until the shared status request succeeds.
+let draggedCard = null;
+let dropColumn = null;
+
+function clearBoardDrag() {
+  draggedCard?.classList.remove("dragging");
+  dropColumn?.classList.remove("drop-target");
+  draggedCard = dropColumn = null;
+}
+
+function boardMoveTarget(target) {
+  const column = target.closest("#yard [data-stage]");
+  if (!column || !draggedCard?.isConnected) return;
+  const issue = state.yard.issues.find(i => i.id === Number(draggedCard.dataset.id));
+  const status = column.dataset.stage;
+  if (issue && issue.status !== status && issue.next?.some(n => n.status === status)) {
+    return { column, issue, status };
+  }
+}
+
+$("#yard").addEventListener("dragstart", e => {
+  const card = e.target.closest('.card[draggable="true"]');
+  if (!card || e.target !== card || savingStatus.has(Number(card.dataset.id))) {
+    e.preventDefault();
+    return;
+  }
+  draggedCard = card;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("application/x-madang-issue", card.dataset.id);
+  card.classList.add("dragging");
+});
+
+$("#yard").addEventListener("dragover", e => {
+  const target = boardMoveTarget(e.target);
+  if (dropColumn !== target?.column) {
+    dropColumn?.classList.remove("drop-target");
+    dropColumn = target?.column;
+    dropColumn?.classList.add("drop-target");
+  }
+  if (!target) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+});
+
+$("#yard").addEventListener("dragleave", e => {
+  if (dropColumn && !dropColumn.contains(e.relatedTarget)) {
+    dropColumn.classList.remove("drop-target");
+    dropColumn = null;
+  }
+});
+
+$("#yard").addEventListener("drop", e => {
+  const target = boardMoveTarget(e.target);
+  clearBoardDrag();
+  if (!target) return;
+  e.preventDefault();
+  const { issue, status } = target;
+  const resume = issue.status === "blocked" && status === "in_progress";
+  const author = defaultAuthor();
+  const actor = validAuthor(author) ? author : state.yard.agents[0]?.id;
+  return saveIssueStatus(issue.id, status, actor, resume);
+});
+
+$("#yard").addEventListener("dragend", clearBoardDrag);

@@ -284,8 +284,8 @@
 .agent-card { background: #ffffff; border-color: var(--line); box-shadow: none; padding: 18px 20px; }
 .agent-card:hover { border-color: var(--border-strong); box-shadow: none; }
 .drawer { background: #ffffff; border-left: 1px solid var(--line); box-shadow: -6px 0 24px rgba(10, 10, 11, 0.06); }
-.drawer-head { background: #ffffff; border-bottom: 1px solid var(--line); padding: 20px 24px 16px; }
+.drawer-head { background: var(--surface); border-bottom: 1px solid var(--line); }
 .drawer-head h2 { font-size: 18px; letter-spacing: -0.02em; }
-.meta-grid, .action-panel, .note-form { background: #fafafa; border-color: var(--line); }
+.meta-grid, .note-form { background: #fafafa; border-color: var(--line); }
 .body-box { border-color: var(--line); }
 .comment-item { background: #ffffff; border: 1px solid var(--line); box-shadow: none; }

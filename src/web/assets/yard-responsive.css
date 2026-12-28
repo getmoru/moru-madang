@@ -159,7 +159,7 @@
   }
   .drawer-head { padding: 14px 16px; }
   .drawer-scroll { padding: 14px 16px calc(24px + env(safe-area-inset-bottom)); }
-  .meta-grid { grid-template-columns: 1fr; }
+  .meta-grid { grid-template-columns: minmax(0, 1fr); }
 
   .modal {
     width: calc(100vw - 20px);

@@ -1,14 +1,15 @@
 /* owner: yard-actions css; allowed imports: shared yard CSS cascade; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser */
 
-.action-panel {
-  padding: 14px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.move-options summary {
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+  line-height: 24px;
+  width: fit-content;
 }
+
+.move-options .inline-row, .move-options textarea { margin-top: 8px; }
+.move-btn:disabled { opacity: .6; cursor: wait; }
 
 .inline-row {
   display: flex;

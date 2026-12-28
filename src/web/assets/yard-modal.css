@@ -90,6 +90,10 @@
 }
 
 .seg-pill, .pick-chip {
+  position: relative;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  min-height: 32px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -103,8 +107,26 @@
   user-select: none;
 }
 
-.seg-pill input, .pick-chip input {
-  display: none;
+.seg-pill input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.pick-chip input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--ink);
+}
+
+.seg-pill:has(input:focus-visible), .pick-chip:has(input:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .seg-pill:has(input:checked), .pick-chip:has(input:checked) {

@@ -196,4 +196,37 @@ select:focus-visible {
 /* Control-specific font sizes otherwise override the mobile minimum. */
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
   input, select, textarea { font-size: 16px !important; }
+  .move-btn, .move-options summary, .pick-chip, .seg-pill, body .drawer select:not([multiple]) { min-height: 44px; }
+  .move-options summary { line-height: 44px; }
+}
+
+/* Reserve room for the chevron in compact, inline and form controls. */
+body select:not([multiple]) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+@media (forced-colors: none) {
+  body select:not([multiple]) {
+    appearance: none;
+    padding-inline: 10px 32px;
+    background-image:
+      linear-gradient(45deg, transparent 48%, var(--ink-2) 50% 68%, transparent 70%),
+      linear-gradient(-45deg, transparent 48%, var(--ink-2) 50% 68%, transparent 70%);
+    background-size: 6px 7px;
+    background-position: right 16px center, right 11px center;
+    background-repeat: no-repeat;
+  }
+}
+
+body select:not([multiple]):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+@media (min-width: 769px) {
+  .topbar:has(#profile-menu:not([hidden])) .brand-edit { display: none; }
 }

@@ -298,24 +298,9 @@ document.addEventListener("click", async e => {
   }
 
   const move = e.target.closest(".move-btn");
-  if (move && state.openId != null) {
-    move.disabled = true;
-    try {
-      const actor = $("#move-actor") ? $("#move-actor").value : undefined;
-      const body = { status: move.dataset.status, actor };
-      if (move.dataset.resume === "true") body.resume = true;
-      if (move.dataset.status === "closed" && $("#result-input-text")) {
-        const resText = $("#result-input-text").value.trim();
-        if (resText) body.result = resText;
-      }
-      const it = await api(`/api/issues/${state.openId}/status`, body);
-      toast(`#${it.id} → ${STAGE_LABELS[it.status] || it.forge_name}`);
-      await load();
-      await renderDrawer(state.openId, true);
-    } catch (err) {
-      toast(err.message, "err");
-      move.disabled = false;
-    }
+  if (move && Number(move.dataset.issueId) === state.openId) {
+    await saveIssueStatus(state.openId, move.dataset.status, $("#move-actor").value,
+      move.dataset.resume === "true", $("#result-input-text")?.value.trim());
   }
 });
 
@@ -346,5 +331,31 @@ async function updateIssueMeta(patch, okMessage) {
   } catch (err) {
     toast(err.message, "err");
     return false;
+  }
+}
+
+const savingStatus = new Set();
+
+async function saveIssueStatus(id, status, actor, resume, result) {
+  if (savingStatus.has(id)) return;
+  savingStatus.add(id);
+  const buttons = document.querySelectorAll(`.move-btn[data-issue-id="${id}"]`);
+  buttons.forEach(button => button.disabled = true);
+  try {
+    const body = { status, actor };
+    if (resume) body.resume = true;
+    if (status === "closed" && result) body.result = result;
+    const it = await api(`/api/issues/${id}/status`, body);
+    toast(`#${it.id} → ${STAGE_LABELS[it.status] || it.forge_name}`);
+    await load();
+    if (state.openId === id) {
+      await renderDrawer(id, true);
+      if (state.openId === id) $("#drawer-close")?.focus();
+    }
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    savingStatus.delete(id);
+    buttons.forEach(button => button.disabled = false);
   }
 }

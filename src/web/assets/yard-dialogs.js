@@ -101,11 +101,28 @@ async function renderDrawer(id, fetchFresh = false) {
           <button class="icon-btn" id="drawer-close" type="button" aria-label="닫기">${UI_ICONS.close}</button>
         </div>
       </div>
-      ${lineageHtml}
       <h2>${esc(t.text)}</h2>
+      <div class="move-row" role="group" aria-label="상태 변경">
+        ${issue.next.map(n => {
+          const resume = issue.status === "blocked" && n.status === "in_progress";
+          const label = resume ? "재개하기" : ACTION_LABELS[n.status] || n.action;
+          return `<button type="button" class="move-btn to-${esc(n.status)} ${n.status === primaryNext ? "is-primary" : ""}" data-issue-id="${issue.id}" data-status="${esc(n.status)}" data-resume="${resume}">${esc(label)}</button>`;
+        }).join("")}
+      </div>
+      <details class="move-options">
+        <summary>실행 주체${canClose ? " · 완료 결과" : ""}</summary>
+        <div class="inline-row">
+          <label for="move-actor">실행 주체</label>
+          <select id="move-actor">${agentOptionsHtml(keepActor)}</select>
+        </div>
+        ${canClose ? `<textarea id="result-input-text" class="result-input" aria-label="완료 결과" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result?.summary || issue.result || "")}</textarea>` : ""}
+      </details>
     </header>
 
     <div class="drawer-scroll">
+      ${lineageHtml}
+      <div class="body-box md-body ${bodyHtml ? "" : "empty"}">${bodyHtml || "내용이 없습니다."}</div>
+
       <div class="meta-wrap">
         <div class="meta-head-row">
           <span class="meta-head-label">상세 정보</span>
@@ -125,27 +142,10 @@ async function renderDrawer(id, fetchFresh = false) {
         </dl>
       </div>
 
-      <div class="body-box md-body ${bodyHtml ? "" : "empty"}">${bodyHtml || "내용이 없습니다."}</div>
-
       ${childrenHtml}
 
       ${(issue.unverified || (issue.kind==="task" && issue.status==="closed" && issue.result?.evidence?.verdict!=="passed")) ? `<div class="unverified-badge" role="status">${UI_ICONS.alert}<span>검증 안 됨</span></div>` : ""}
       ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box md-body">${renderRichText(issue.result.summary ?? issue.result)}</div></div>` : ""}
-
-      <div class="action-panel">
-        <div class="inline-row">
-          <label for="move-actor">실행 주체</label>
-          <select id="move-actor">${agentOptionsHtml(keepActor)}</select>
-        </div>
-        ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result?.summary || issue.result || "")}</textarea>` : ""}
-        <div class="move-row">
-          ${issue.next.map(n => {
-            const resume = issue.status === "blocked" && n.status === "in_progress";
-            const label = resume ? "재개하기" : ACTION_LABELS[n.status] || n.action;
-            return `<button type="button" class="move-btn to-${esc(n.status)} ${n.status === primaryNext ? "is-primary" : ""}" data-status="${esc(n.status)}" data-resume="${resume}">${esc(label)}</button>`;
-          }).join("")}
-        </div>
-      </div>
 
       <div>
         <h3 class="sec-title">논의 스레드 <span>${issue.comments.length}</span></h3>

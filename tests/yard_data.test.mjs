@@ -466,12 +466,16 @@ test("web UI renders cohesive parent-child sets across board, list tree, and dra
   const source = readAsset("yard.js").toString("utf8");
   const elements = new Map();
   const docListeners = new Map();
+  const boardListeners = new Map();
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, {
       value: "", innerHTML: "", textContent: "", hidden: false, disabled: false, open: false,
       style: { setProperty() {} },
       classList: { toggle() {}, add() {}, remove() {} },
-      setAttribute() {}, addEventListener() {}, reset() {}, showModal() {}, focus() {},
+      setAttribute() {}, reset() {}, showModal() {}, focus() {},
+      addEventListener(type, fn) {
+        if (selector === "#yard") boardListeners.set(type, fn);
+      },
     });
     return elements.get(selector);
   };
@@ -486,7 +490,7 @@ test("web UI renders cohesive parent-child sets across board, list tree, and dra
       id: 294, title: "수정 커밋", body: "중간 본문", project: "moru-madang",
       parent_id: 291, kind: "task", priority: "normal", status: "closed", area: "board",
       from: "moru", to: ["moru"], claimed_by: "moru", comments: [], labels: ["kind:task"],
-      next: [], created_at: 110, updated_at: 310, version: "v294",
+      next: [{ status: "open" }], created_at: 110, updated_at: 310, version: "v294",
     },
     {
       id: 297, title: "운영 배포", body: "자식 본문", project: "moru-madang",
@@ -544,6 +548,9 @@ test("web UI renders cohesive parent-child sets across board, list tree, and dra
   app.renderBoard();
   const boardHtml = element("#yard").innerHTML;
   assert.match(boardHtml, /card is-child/);
+  assert.match(boardHtml, /data-stage="open"/);
+  assert.match(boardHtml, /draggable="true" data-id="294"/);
+  assert.match(boardHtml, /draggable="false" data-id="297"/);
   assert.match(boardHtml, /card-parent-bar" data-open-issue="294"/);
   assert.match(boardHtml, /#291 › #294/);
   assert.match(boardHtml, /card-children-tray/);
@@ -569,6 +576,8 @@ test("web UI renders cohesive parent-child sets across board, list tree, and dra
   app.state.openId = 294;
   await app.renderDrawer(294, false);
   const drawerHtml = element("#drawer-body").innerHTML;
+  assert.match(drawerHtml.split("</header>")[0], /data-issue-id="294" data-status="open"/);
+  assert.equal(drawerHtml.match(/class="move-row"/g).length, 1);
   assert.match(drawerHtml, /<nav class="drawer-lineage" aria-label="상위 티켓 경로">/);
   assert.match(drawerHtml, /data-open-issue="291"/);
   assert.match(drawerHtml, /id="drawer-kind-select"/);
@@ -583,6 +592,26 @@ test("web UI renders cohesive parent-child sets across board, list tree, and dra
   const patchCall = calls.find(c => c.method === "PATCH" && c.url === "/api/issues/294");
   assert.ok(patchCall, "expected PATCH /api/issues/294 on kind select change");
   assert.equal(patchCall.body.kind, "discuss");
+
+  // Only a permitted drop from the board can post a transition.
+  app.state.openId = null;
+  const card = { isConnected: true, dataset: { id: "294" }, closest: () => card, classList: element("#yard").classList };
+  const start = () => boardListeners.get("dragstart")({ target: card, dataTransfer: { setData() {} } });
+  const drop = stage => boardListeners.get("drop")({
+    target: { closest: () => ({ dataset: { stage } }) }, preventDefault() {},
+  });
+  start();
+  await drop("closed");
+  start();
+  await drop("in_progress");
+  start();
+  boardListeners.get("dragend")();
+  await drop("open");
+  const moves = () => calls.filter(c => c.url.endsWith("/status"));
+  assert.equal(moves().length, 0);
+  start();
+  await drop("open");
+  assert.deepEqual(moves(), [{ url: "/api/issues/294/status", method: "POST", body: { status: "open", actor: "moru" } }]);
 });
 
 test("web UI populates project suggestions from HQ registered projects and issue projects without hardcoded defaults", () => {

@@ -167,3 +167,9 @@
 .board-empty-state { grid-column: 1 / -1; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .empty-state p, .board-empty-state p { margin: 0; font-size: 13.5px; color: var(--ink-3); }
 .empty-reset-btn { height: 30px; padding: 0 12px; font-size: 12.5px; }
+#yard .card.dragging { opacity: .55; }
+#yard .col.drop-target {
+  outline: 2px dashed var(--ink-2);
+  outline-offset: -2px;
+  background: var(--surface);
+}
