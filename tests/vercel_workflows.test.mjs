@@ -461,3 +461,148 @@ test("Item 4: concurrent comment saves both succeed once with retry, idempotency
   const leaseExp = Number(storedLeaseValue.split(":")[0]);
   assert.ok(leaseExp - before <= 50_000 && leaseExp - before >= 40_000, `expected ~45s lease, got ${leaseExp - before}ms`);
 });
+
+test("Review follow-up: published_url obeys transitions & closeDenial, mixed status/meta auth is enforced, and cross-issue latest_comment_id is rejected", async () => {
+  await withEnv(BASE_ENV, async () => {
+    const gh = createMockGitHub();
+    globalThis.fetch = gh.fetchMock;
+    const authMochi = { authorization: "Bearer tok-mochi" };
+    const authDuet = { authorization: "Bearer tok-duet" };
+    const authPickle = { authorization: "Bearer tok-pickle" };
+
+    const draft = JSON.parse((await call({
+      method: "POST", url: "/api/issues", headers: authMochi,
+      body: { title: "발행 권한 테스트", body: "초안", kind: "write", project: "writing", to: ["mochi"] },
+    })).body);
+    const other = JSON.parse((await call({
+      method: "POST", url: "/api/issues", headers: authDuet,
+      body: { title: "다른 티켓", to: ["duet"] },
+    })).body);
+    const otherNote = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${other.id}/notes`, headers: authDuet,
+      body: { body: "타 이슈 댓글" },
+    })).body);
+
+    // 1) published_url cannot bypass open -> closed transition (even for author/assigned)
+    const openPub = await call({
+      method: "PATCH", url: `/api/issues/${draft.id}`, headers: authMochi,
+      body: { published_url: "https://blog.example.com/posts/open-bypass" },
+    });
+    assert.equal(openPub.statusCode, 409);
+
+    // 2) Unauthorized actor cannot piggyback metadata edits on status PATCH
+    const mixedUnauth = await call({
+      method: "PATCH", url: `/api/issues/${draft.id}`, headers: authPickle,
+      body: { status: "blocked", needs_decision: true, decision_question: "무단 변경" },
+    });
+    assert.equal(mixedUnauth.statusCode, 403);
+
+    // 3) Unauthorized actor cannot set needs_decision or mark_latest via POST /notes
+    const unauthNoteMeta = await call({
+      method: "POST", url: `/api/issues/${draft.id}/notes`, headers: authPickle,
+      body: { body: "무단 최신본", mark_latest: true },
+    });
+    assert.equal(unauthNoteMeta.statusCode, 403);
+    assert.equal(gh.commentsByIssue.get(draft.id).length, 0);
+
+    // 4) Cross-issue latest_comment_id is rejected with 404
+    const crossLatest = await call({
+      method: "PATCH", url: `/api/issues/${draft.id}`, headers: authMochi,
+      body: { latest_comment_id: otherNote.last_comment_id },
+    });
+    assert.equal(crossLatest.statusCode, 404);
+
+    // 5) Move to in_progress -> unauthorized actor still blocked by closeDenial (403)
+    const claimed = await call({
+      method: "PATCH", url: `/api/issues/${draft.id}`, headers: authMochi,
+      body: { status: "in_progress" },
+    });
+    assert.equal(claimed.statusCode, 200);
+    const unauthClose = await call({
+      method: "PATCH", url: `/api/issues/${draft.id}`, headers: authPickle,
+      body: { published_url: "https://blog.example.com/posts/unauth" },
+    });
+    assert.equal(unauthClose.statusCode, 403);
+
+    // 6) Authorized actor closes in_progress with published_url
+    const okClose = JSON.parse((await call({
+      method: "PATCH", url: `/api/issues/${draft.id}`, headers: authMochi,
+      body: { published_url: "https://blog.example.com/posts/valid" },
+    })).body);
+    assert.equal(okClose.status, "closed");
+    assert.equal(okClose.published_url, "https://blog.example.com/posts/valid");
+  });
+});
+
+test("Review follow-up: auto-fail requires authorized actor, exact leading marker, and exact active run_id after new run starts", async () => {
+  await withEnv(BASE_ENV, async () => {
+    const gh = createMockGitHub();
+    globalThis.fetch = gh.fetchMock;
+    const authMoru = { authorization: "Bearer tok-moru" };
+    const authDuet = { authorization: "Bearer tok-duet" };
+
+    const issue = JSON.parse((await call({
+      method: "POST", url: "/api/issues", headers: authDuet,
+      body: { title: "자동 실패 보안 테스트", to: ["moru"], kind: "task" },
+    })).body);
+
+    // Start run-1
+    await call({
+      method: "POST", url: `/api/issues/${issue.id}/status`, headers: authMoru,
+      body: { status: "in_progress", run_id: "run-1" },
+    });
+
+    // 1) Quoted / embedded marker in body must NOT block
+    const quoted = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authMoru,
+      body: { body: "> <!-- madang-auto: status run=run-1 -->\n작업 실패 설명입니다" },
+    })).body);
+    assert.equal(quoted.status, "in_progress");
+
+    // 2) Non-claimant (duet) cannot overwrite active_run_id or trigger auto-block
+    await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authDuet,
+      body: { body: "<!-- madang-auto: status run=hijack -->\n작업 시작했어요" },
+    });
+    const unauthFail = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authDuet,
+      body: { body: "<!-- madang-auto: status run=run-1 -->\n작업 실패: 무단 차단" },
+    })).body);
+    assert.equal(unauthFail.status, "in_progress");
+
+    // 3) Untagged failure (no run_id) must NOT block while run-1 is active
+    const untagged = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status -->\n작업 실패: run 누락" },
+    })).body);
+    assert.equal(untagged.status, "in_progress");
+
+    // 4) New run started WITHOUT run_id clears active_run_id so stale run-1 failure cannot block
+    await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status -->\n작업 시작했어요" },
+    });
+    const staleAfterUntaggedStart = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status run=run-1 -->\n작업 실패: 과거 실행" },
+    })).body);
+    assert.equal(staleAfterUntaggedStart.status, "in_progress");
+
+    // 5) New run-3 starts; conflicting run_id arg vs marker does NOT block; exact run-3 DOES block
+    await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status run=run-3 -->\n작업 시작했어요" },
+    });
+    const conflicting = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status run=run-3 -->\n작업 실패", run_id: "run-other" },
+    })).body);
+    assert.equal(conflicting.status, "in_progress");
+
+    const validBlock = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${issue.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status run=run-3 -->\n작업 실패: 상한 도달" },
+    })).body);
+    assert.equal(validBlock.status, "blocked");
+  });
+});

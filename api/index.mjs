@@ -4,18 +4,20 @@ const { change, digest, fail, locked, page, sinceQuery, reassign, writeResult } 
 import issueWorkflows from "./_issue-workflows.mjs";
 const {
   applyWorkflowUpdate,
+  canEditIssueMeta,
   computeEditorialSignals,
   filterIssuesAdvanced,
   isHumanActor,
   isMentionedForAgent,
   normalizeDecisionPatch,
-  parseAutoStatusNote,
+  normalizeRunId,
   parseScheduledAt,
+  resolveAutoRunStart,
   shouldBlockOnAutoStatus,
   validatePublishedUrl,
 } = issueWorkflows;
 import webhooks from "./_webhooks.mjs";
-const { deliverAgentWebhooks, scheduleWebhookDelivery } = webhooks;
+const { createGitHubGuardStore, deliverAgentWebhooks, scheduleWebhookDelivery } = webhooks;
 // Vercel Serverless adapter for moru-madang (zero external npm dependencies, Node 20+).
 // Serves the same frontend assets from src/web/assets/ and speaks directly to
 // GitHub Issues API (private or public repo) with stateless HMAC-signed session cookies.
@@ -425,7 +427,7 @@ function updateTool() {
         needs_decision: { type: "boolean", description: "Whether owner decision is needed" },
         decision_question: { type: ["string", "null"], description: "One-line decision question for the owner (max 300 chars)" },
         scheduled_at: { type: ["string", "integer", "null"], description: "Scheduled publish time (ISO 8601 or Unix seconds)" },
-        published_url: { type: ["string", "null"], description: "Published https:// URL; setting it confirms publication and closes the issue" },
+        published_url: { type: ["string", "null"], description: "Published https:// URL; setting it closes an in_progress issue using standard close permissions" },
         status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
         resume: { type: "boolean", description: "Explicitly resume a blocked issue" },
         result: { type: ["object", "string"], description: "Optional result summary and links when moving to closed" },
@@ -1012,7 +1014,10 @@ async function createTicket(cfg,from,body,key) {
   };
   const [statusCode, created] = await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
   if (statusCode === 201) {
-    const pending = scheduleWebhookDelivery(deliverAgentWebhooks({ event: "issue.created", issue: created, actor: from, repo: cfg.repo }));
+    const pending = scheduleWebhookDelivery(deliverAgentWebhooks(
+      { event: "issue.created", issue: created, actor: from, repo: cfg.repo },
+      { guardStore: createGitHubGuardStore(cfg, ghFetch) },
+    ));
     if (pending) await pending;
   }
   return [statusCode, created];
@@ -1048,14 +1053,17 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       issue[COMMANDS] = {...issue[COMMANDS],[key]:digest(args)};
     } else if (op === "status") {
       const published = validatePublishedUrl(args.published_url);
-      if (published.provided && published.value) {
-        issue.published_url = published.value;
-        if (!("result" in args)) args = { ...args, result: { summary: `발행 완료: ${published.value}`, links: [published.value] } };
+      if (published.provided && !canEditIssueMeta(issue, actor)) {
+        fail(403, "작성자, 담당자, 수신자 또는 주인(owner)만 티켓을 수정할 수 있습니다");
       }
-      change(issue,actor,args,TRANSITIONS);
-      if (issue.status === "in_progress") {
-        issue.active_run_id = typeof args.run_id === "string" && args.run_id.trim() ? args.run_id.trim().slice(0, 64) : null;
+      const nextStatus = String(args.status || "").trim().toLowerCase();
+      const nextArgs = { ...args, status: nextStatus };
+      if (nextStatus === "closed" && published.provided && published.value && !("result" in args)) {
+        nextArgs.result = { summary: `발행 완료: ${published.value}`, links: [published.value] };
       }
+      change(issue, actor, nextArgs, TRANSITIONS);
+      if (published.provided) issue.published_url = published.value;
+      issue.active_run_id = issue.status === "in_progress" ? normalizeRunId(args.run_id) : null;
     } else if (op === "claim") reassign(issue,actor,claimTarget(args));
     else if (op === "update") {
       const parentInput = readParentInput(args);
@@ -1067,14 +1075,8 @@ async function mutate(cfg,id,actor,op,args,match,key) {
           : [];
         applyMetaUpdate({ issue, actor, args, validKinds: VALID_KINDS, issues: allIssues });
         changed = true;
-      } else {
-        const canEditMeta = actor === "owner" || actor === issue.from || actor === issue.claimed_by
-          || (Array.isArray(issue.to) && (issue.to.includes(actor) || issue.to.includes("all")));
-        if (!canEditMeta && !("status" in (args || {})) && !("body" in (args || {}))) {
-          fail(403, "작성자, 담당자, 수신자 또는 주인(owner)만 티켓을 수정할 수 있습니다");
-        }
       }
-      if (applyWorkflowUpdate({ issue, actor, args, change, transitions: TRANSITIONS, closeDenial })) changed = true;
+      if (applyWorkflowUpdate({ issue, actor, args, change, transitions: TRANSITIONS })) changed = true;
       if (!changed) fail(400, "변경할 필드를 하나 이상 지정해 주세요");
     }
     else if (op === "result") writeResult(issue,actor,args.result);
@@ -1082,6 +1084,10 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
     } else {
       const noteText = args.body.trim();
+      const decision = normalizeDecisionPatch(args);
+      if ((decision.provided || args.mark_latest === true) && !canEditIssueMeta(issue, actor)) {
+        fail(403, "작성자, 담당자, 수신자 또는 주인(owner)만 티켓을 수정할 수 있습니다");
+      }
       const prefix = receipt ? "<!-- madang-key: "+receipt+" -->\n" : "";
       const createdComment = await ghFetch(cfg,"/issues/"+id+"/comments",{method:"POST",
         body:JSON.stringify({body:encodeCommentBody(actor,prefix+noteText)})});
@@ -1090,7 +1096,6 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       if (Number.isSafeInteger(createdComment?.id)) issue.last_comment_id = createdComment.id;
       issue.last_comment_is_human = isHumanActor(actor);
       issue.content_updated_at = Math.floor(Date.now() / 1000);
-      const decision = normalizeDecisionPatch(args);
       if (decision.provided) {
         if ("needs_decision" in decision) issue.needs_decision = decision.needs_decision;
         if ("decision_question" in decision) issue.decision_question = decision.decision_question;
@@ -1101,14 +1106,17 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       if (args.mark_latest === true && Number.isSafeInteger(createdComment?.id)) {
         issue.latest_comment_id = createdComment.id;
       }
-      const autoNote = parseAutoStatusNote(noteText);
-      if (autoNote.isAuto && autoNote.kind === "started" && (args.run_id || autoNote.runId)) {
-        issue.active_run_id = String(args.run_id || autoNote.runId).slice(0, 64);
+      const startedRun = resolveAutoRunStart({ issue, actor, noteBody: noteText, runId: args.run_id || null });
+      if (startedRun.matched) {
+        issue.active_run_id = startedRun.runId;
       }
       const autoBlocked = shouldBlockOnAutoStatus({
         issue, actor, noteBody: noteText, runId: args.run_id || null, activeRun: args.active_run === true,
       });
-      if (autoBlocked) issue.status = "blocked";
+      if (autoBlocked) {
+        issue.status = "blocked";
+        issue.active_run_id = null;
+      }
       // The comment is already stored; failing here would make a keyless retry post it twice.
       try {
         if (autoBlocked) await patchIssue(cfg, issue);
@@ -1123,7 +1131,10 @@ async function mutate(cfg,id,actor,op,args,match,key) {
     return updated;
   });
   if (webhookJob) {
-    const pending = scheduleWebhookDelivery(deliverAgentWebhooks(webhookJob));
+    const pending = scheduleWebhookDelivery(deliverAgentWebhooks(
+      webhookJob,
+      { guardStore: createGitHubGuardStore(cfg, ghFetch) },
+    ));
     if (pending) await pending;
   }
   return result;

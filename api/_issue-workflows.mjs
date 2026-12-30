@@ -4,9 +4,10 @@
 
 import { issueArea } from "./_issue-area.mjs";
 
-const AUTO_STATUS_RE = /<!--\s*madang-auto:\s*status(?:\s+run=([A-Za-z0-9._-]{1,64}))?\s*-->/i;
+const AUTO_STATUS_RE = /^[ \t]*<!--\s*madang-auto:\s*status(?:\s+run=([A-Za-z0-9._-]{1,64}))?\s*-->(?:\r?\n|$)/i;
 const AUTO_FAIL_RE = /(작업\s*실패|작업을\s*중단|중단했어요|중단됨|실패\s*:|상한\s*도달|\bfailed\b|\baborted\b|\bstopped\b|\btimed\s*out\b)/i;
 const AUTO_START_RE = /(작업\s*시작|진행을\s*시작|재개했어요|이어서\s*진행|\bstarted\b|\bresumed\b|\brunning\b)/i;
+const RUN_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const TOPIC_CLEANUP_AGE_SECS = 7 * 86400;
 
 function _fail(statusCode, message) {
@@ -17,25 +18,55 @@ function _isHumanActor(actor) {
   return String(actor || "").toLowerCase() === "owner";
 }
 
+function _normalizeRunId(raw) {
+  if (raw == null) return null;
+  const trimmed = String(raw).trim();
+  return RUN_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+function _canEditIssueMeta(issue, actor) {
+  if (!issue || !actor) return false;
+  return actor === "owner" || actor === issue.from || actor === issue.claimed_by
+    || (Array.isArray(issue.to) && (issue.to.includes(actor) || issue.to.includes("all")));
+}
+
+function _canRecordAutoStatus(issue, actor) {
+  if (!issue || issue.status !== "in_progress" || !actor) return false;
+  return actor === "owner" || (Boolean(issue.claimed_by) && actor === issue.claimed_by);
+}
+
 function _parseAutoStatusNote(body) {
   const text = String(body || "");
   const match = text.match(AUTO_STATUS_RE);
   if (!match) return { isAuto: false, kind: null, runId: null };
   const runId = match[1] || null;
-  const clean = text.replace(AUTO_STATUS_RE, "").trim();
+  const clean = text.slice(match[0].length).trim();
   if (AUTO_START_RE.test(clean) && !AUTO_FAIL_RE.test(clean)) return { isAuto: true, kind: "started", runId };
   if (AUTO_FAIL_RE.test(clean)) return { isAuto: true, kind: "failed", runId };
   return { isAuto: true, kind: "other", runId };
 }
 
+function _resolveAutoRunStart({ issue, actor, noteBody, runId = null }) {
+  const parsed = _parseAutoStatusNote(noteBody);
+  if (!parsed.isAuto || parsed.kind !== "started") return { matched: false, runId: null };
+  if (!_canRecordAutoStatus(issue, actor)) return { matched: false, runId: null };
+  const hasArgRun = runId != null && String(runId).trim() !== "";
+  const argRun = _normalizeRunId(runId);
+  if (hasArgRun && !argRun) return { matched: false, runId: null };
+  if (argRun && parsed.runId && argRun !== parsed.runId) return { matched: false, runId: null };
+  return { matched: true, runId: argRun || parsed.runId || null };
+}
+
 function _shouldBlockOnAutoStatus({ issue, actor, noteBody, runId = null, activeRun = false }) {
   const parsed = _parseAutoStatusNote(noteBody);
   if (!parsed.isAuto || parsed.kind !== "failed") return false;
-  if (!issue || issue.status !== "in_progress" || activeRun === true) return false;
-  if (actor !== "owner" && issue.claimed_by && issue.claimed_by !== actor) return false;
-  const effectiveRun = runId || parsed.runId;
-  if (issue.active_run_id && effectiveRun && effectiveRun !== issue.active_run_id) return false;
-  return true;
+  if (!_canRecordAutoStatus(issue, actor) || activeRun === true) return false;
+  const hasArgRun = runId != null && String(runId).trim() !== "";
+  const argRun = _normalizeRunId(runId);
+  if (hasArgRun && !argRun) return false;
+  if (argRun && parsed.runId && argRun !== parsed.runId) return false;
+  const effectiveRun = argRun || parsed.runId;
+  return Boolean(issue.active_run_id && effectiveRun && effectiveRun === issue.active_run_id);
 }
 
 function _normalizeDecisionPatch(args = {}) {
@@ -122,12 +153,24 @@ function _validateLatestCommentId(raw, issue) {
   const id = typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : raw;
   if (!Number.isSafeInteger(id) || id <= 0) _fail(400, "latest_comment_id must be a positive integer or null");
   const comments = Array.isArray(issue.comments) ? issue.comments : [];
-  if (!comments.some(c => c.id === id)) _fail(404, `댓글 #${id}를 찾을 수 없습니다`);
+  if (!comments.some(c => c.id === id && (c.issue_id == null || issue.id == null || c.issue_id === issue.id))) {
+    _fail(404, `댓글 #${id}를 찾을 수 없습니다`);
+  }
   return id;
 }
 
-function _applyWorkflowUpdate({ issue, actor, args = {}, change, transitions, closeDenial, nowSec = Math.floor(Date.now() / 1000) }) {
+function _hasWorkflowMetaFields(args = {}) {
+  for (const key of ["needs_decision", "decision_question", "scheduled_at", "published_url", "latest_comment_id"]) {
+    if (key in args && args[key] !== undefined) return true;
+  }
+  return false;
+}
+
+function _applyWorkflowUpdate({ issue, actor, args = {}, change, transitions, nowSec = Math.floor(Date.now() / 1000) }) {
   let changed = false;
+  if (_hasWorkflowMetaFields(args) && !_canEditIssueMeta(issue, actor)) {
+    _fail(403, "작성자, 담당자, 수신자 또는 주인(owner)만 티켓을 수정할 수 있습니다");
+  }
   const decision = _normalizeDecisionPatch(args);
   if (decision.provided) {
     if ("needs_decision" in decision) issue.needs_decision = decision.needs_decision;
@@ -156,16 +199,15 @@ function _applyWorkflowUpdate({ issue, actor, args = {}, change, transitions, cl
       nextArgs.result = { summary: `발행 완료: ${published.value}`, links: [published.value] };
     }
     change(issue, actor, nextArgs, transitions);
+    issue.active_run_id = issue.status === "in_progress" ? _normalizeRunId(args.run_id) : null;
     changed = true;
   } else if (published.provided && published.value && issue.status !== "closed" && issue.status !== "cancelled") {
-    const assigned = actor && (actor === issue.claimed_by || (issue.to || []).includes(actor) || (issue.to || []).includes("all"));
-    const denied = issue.status === "open" && assigned ? null : closeDenial(issue, actor, "closed");
-    if (denied) _fail(403, denied);
-    issue.result = issue.result || { summary: `발행 완료: ${published.value}`, links: [published.value] };
-    if (issue.result && typeof issue.result === "object" && !Array.isArray(issue.result.links)) {
-      issue.result = { ...issue.result, links: [published.value] };
+    const nextArgs = { ...args, status: "closed" };
+    if (!("result" in args)) {
+      nextArgs.result = { summary: `발행 완료: ${published.value}`, links: [published.value] };
     }
-    issue.status = "closed";
+    change(issue, actor, nextArgs, transitions);
+    issue.active_run_id = null;
     changed = true;
   }
   return changed;
@@ -197,13 +239,16 @@ function _filterIssuesAdvanced(issues, args = {}, targetAgent = null, nowSec = M
 
 export default {
   applyWorkflowUpdate: _applyWorkflowUpdate,
+  canEditIssueMeta: _canEditIssueMeta,
   computeEditorialSignals: _computeEditorialSignals,
   filterIssuesAdvanced: _filterIssuesAdvanced,
   isHumanActor: _isHumanActor,
   isMentionedForAgent: _isMentionedForAgent,
   normalizeDecisionPatch: _normalizeDecisionPatch,
+  normalizeRunId: _normalizeRunId,
   parseAutoStatusNote: _parseAutoStatusNote,
   parseScheduledAt: _parseScheduledAt,
+  resolveAutoRunStart: _resolveAutoRunStart,
   shouldBlockOnAutoStatus: _shouldBlockOnAutoStatus,
   validatePublishedUrl: _validatePublishedUrl,
 };
