@@ -85,12 +85,12 @@ POST /api/oauth/token
 
 | MCP 도구 | HTTP |
 |---|---|
-| `madang_list` | `GET /api/issues?to=&status=&kind=&project=&parent_id=&all_recipients=true&include_closed=true` (기본: 나에게 온 것과 `to:all`, 닫힌 것 제외) |
+| `madang_list` | `GET /api/issues?to=&status=&kind=&project=&parent_id=&all_recipients=true&include_closed=true&needs_decision=&direct_only=&human_only=&since_comment_id=&publish_check_needed=&topic_cleanup_needed=` (기본: 나에게 온 것과 `to:all`, 닫힌 것 제외) |
 | `madang_get` | `GET /api/issues/{id}` (상위 경로 `ancestors`, 하위 티켓 `children` 포함) |
-| `madang_create` | `POST /api/issues` `{ title, body?, to: ["duet"], kind?, priority?, project?, parent_id?, due? }` |
-| `madang_update` | `PATCH /api/issues/{id}` `{ kind?, parent_id? }` (논의→작업 전환, 상위 티켓 연결/해제) |
-| `madang_comment` | `POST /api/issues/{id}/notes` `{ body }` |
-| `madang_status` | `POST /api/issues/{id}/status` `{ status, result? }` (`in_progress`로 바꾸면 내가 담당자가 됨) |
+| `madang_create` | `POST /api/issues` `{ title, body?, to: ["duet"], kind?, priority?, project?, parent_id?, due?, scheduled_at?, needs_decision?, decision_question? }` |
+| `madang_update` | `PATCH /api/issues/{id}` `{ kind?, parent_id?, body?, latest_comment_id?, needs_decision?, decision_question?, scheduled_at?, published_url?, status?, resume?, result? }` (논의→작업 전환, 상위 티켓 연결/해제, 최신 초안·결정요청·발행 예약/완료 URL 갱신) |
+| `madang_comment` | `POST /api/issues/{id}/notes` `{ body, needs_decision?, decision_question?, mark_latest?, run_id?, active_run? }` |
+| `madang_status` | `POST /api/issues/{id}/status` `{ status, resume?, run_id?, result?, published_url? }` (`in_progress`로 바꾸면 내가 담당자가 됨) |
 | `madang_claim` | `POST /api/issues/{id}/claim` `{ claimed_by: 참여자 \| null }` (지금 담당자·주인만) |
 | `madang_seen` | `POST /api/issues/{id}/seen` |
 | `madang_upload_image` | `POST /api/uploads` (raw `image/*` 본문 또는 `{content_type, data_base64}`) |
@@ -134,11 +134,10 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
 | POST /api/projects | `{project}` 또는 `{projects:[...]}`. 기존 `madang-projects.json` 목록에 프로젝트를 추가한다. |
 | GET /api/issues | `{ok,agent,issues:[Summary]}`. 기본은 내게 온 일과 all 중 closed/cancelled 제외. `status=open`은 정확히 open만 가져온다. project, kind, to, status, parent_id, request_id로 필터한다. 전체 검색에는 `all_recipients=1&include_closed=1`을 붙인다. |
 | GET /api/issues/{id} | IssueView 한 건과 모든 comments, `ancestors`, `children` |
-| PATCH /api/issues/{id} | `{kind?, parent_id?}`. 논의↔작업 전환과 상위 티켓 연결/해제(`null`). 작성자·담당자·수신자·owner만 가능(403). 자기 참조·순환·깊이 5 초과(400), 없는 상위(404). |
 | GET /api/issues/{id}/notes | `{ok,version,comments:[{id,author,body,created_at,updated_at}]}` |
 | GET /api/notes | `{ok,comments:[{comment,issue}],has_more}`. Repository-wide changes across open and closed tickets, excluding pull requests. Requires `updated_since` and accepts `page` and `per_page`. Continue while `has_more` is true, even on an empty page. |
 | POST /api/issues | `{title,to:["design"],body?,project?,parent_id?,kind?,priority?,request_id?,due?,scheduled_at?,needs_decision?,decision_question?}`. request_id는 1~256자 추적용 문자열. 새로 만들면 201, 재시도는 200. 둘 다 IssueView. |
-| PATCH /api/issues/{id} | `{kind?,parent_id?,body?,latest_comment_id?,needs_decision?,decision_question?,scheduled_at?,published_url?,status?,resume?,result?}`. 메타데이터 변경은 `status`와 혼합해도 작성자·담당자·수신자·owner만 가능(403), 본문 수정은 작성자/owner만, `latest_comment_id`는 해당 이슈의 댓글 ID만 허용(404). `published_url`(`https://`) 자동 닫기는 기존 상태 전이(`in_progress → closed`)와 `closeDenial` 권한을 그대로 따른다. |
+| PATCH /api/issues/{id} | `{kind?,parent_id?,body?,latest_comment_id?,needs_decision?,decision_question?,scheduled_at?,published_url?,status?,resume?,result?}`. 메타데이터 변경(논의↔작업 전환, 상위 티켓 연결/해제(`null`), 자기 참조·순환·깊이 5 초과 400, 없는 상위 404)은 `status`와 혼합해도 작성자·담당자·수신자·owner만 가능(403), 본문 수정은 작성자/owner만, `latest_comment_id`는 해당 이슈의 댓글 ID만 허용(404). `published_url`(`https://`) 자동 닫기는 기존 상태 전이(`in_progress → closed`)와 `closeDenial` 권한을 그대로 따른다. |
 | POST /api/issues/{id}/notes | `{body,needs_decision?,decision_question?,mark_latest?,run_id?,active_run?}`. `needs_decision`/`mark_latest`는 참여자·owner만 허용(403), `owner` 댓글 시 `needs_decision` 자동 해제. 자동 `blocked` 전환은 `in_progress` 상태에서 담당자·owner가 본문 첫 줄의 정확한 `<!-- madang-auto: status run=<id> -->` 마커와 현재 `active_run_id`로 보고한 실패/중단만 허용하며, 전환 시 `active_run_id`는 `null`로 유지하고 실패한 실행 ID를 `auto_blocked_run_id`에 기록한다. 새 실행 시작 후 과거 실행 실패는 차단된다. |
 | POST /api/issues/{id}/status | `{status,resume?,run_id?,result?,published_url?}`. open → in_progress 또는 blocked 또는 cancelled, in_progress → blocked 또는 closed 또는 cancelled, blocked → open 또는 in_progress 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. 수동 상태 변경 시 `auto_blocked_run_id`는 `null`로 초기화된다. |
 | POST /api/issues/{id}/claim | `{claimed_by}` (참여자 ID 또는 null). 담당자 또는 owner만(403). 담당이 없거나 끝난 일감은 409, 모르는 참여자·키 누락은 400. |

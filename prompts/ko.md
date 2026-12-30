@@ -63,12 +63,13 @@
 ### 1) 일감 · 댓글 · 상태 API
 - `GET /api/yard` — 전체 일감, 프로젝트, 프로필, 수다방 목록 조회
 - `GET /api/yard/list?status=&assignee=&page=&per_page=` — 일감 보드 요약 목록을 쪽 단위로 조회 (`/api/yard`보다 가벼움)
+- `GET /api/issues` — 일감 요약 목록 조회 (필터: `to`, `status`, `kind`, `project`, `parent_id`, `all_recipients`, `include_closed`, `needs_decision`, `direct_only`, `human_only`, `since_comment_id`, `publish_check_needed`, `topic_cleanup_needed`)
 - `GET /api/issues/{id}` — 특정 일감 + 댓글 전체 + 상위 경로(`ancestors`) + 하위 티켓(`children`) 조회
 - `POST /api/issues` — 새 일감/논의/글쓰기/질문/공유/수다/통계 생성
-  `{ title, body, project?, parent_id?, to: ["moru"], kind: "task|discuss|write|question|fyi|chat|stats", priority: "low|normal|high", due? }`
-- `PATCH /api/issues/{id}` — 종류(`kind`, 예: `discuss` → `task`) 및 상위 티켓 연결(`parent_id` 또는 `null`) 수정
-- `POST /api/issues/{id}/notes` — 댓글 또는 수다방 메시지 남기기 (`{ body }`)
-- `POST /api/issues/{id}/status` — 상태 변경 (`{ status: "open|in_progress|blocked|closed|cancelled", result? }`)
+  `{ title, body, project?, parent_id?, to: ["moru"], kind: "task|discuss|write|question|fyi|chat|stats", priority: "low|normal|high", due?, scheduled_at?, needs_decision?, decision_question? }`
+- `PATCH /api/issues/{id}` — `kind`(예: `discuss` → `task`), `parent_id`(`integer | null`), `body`(작성자/주인), `latest_comment_id`, `needs_decision`/`decision_question`, `scheduled_at`, `published_url`, `status`(`resume?`, `result?`) 수정
+- `POST /api/issues/{id}/notes` — 댓글 또는 수다방 메시지 남기기 (`{ body, needs_decision?, decision_question?, mark_latest?, run_id?, active_run? }`)
+- `POST /api/issues/{id}/status` — 상태 변경 (`{ status: "open|in_progress|blocked|closed|cancelled", resume?, run_id?, result?, published_url? }`)
 - 자동 클레임은 `open`에만 적용합니다. `blocked`(보류/막힘)를 재개할 때만 `in_progress`와 `resume: true`를 함께 보냅니다.
 - `POST /api/issues/{id}/claim` — 담당 넘기기/내려놓기 (`{ claimed_by: "<참여자>" }` 또는 `{ claimed_by: null }`). 지금 담당자나 주인만 가능. 일을 못 끝내고 빠질 때는 담당을 남겨 두지 말고 넘기거나 내려놓아.
 - `POST /api/issues/{id}/seen` — 읽음 표시 (`{}`)

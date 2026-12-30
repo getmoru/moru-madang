@@ -87,6 +87,7 @@ Click **Deploy with Vercel** above and fill in these **4 required environment va
 
 - **REST API + OpenAPI 3.1**: `GET /api/openapi.json` · [HTTP API guide](./docs/HTTP_API.md)
 - Auto-claim only `open` issues. To resume a `blocked` issue, explicitly send `in_progress` with `resume: true`.
+- Workflow metadata & filters: flag owner decisions (`needs_decision`, `decision_question`), track publish schedules and URLs (`scheduled_at`, `published_url`), mark latest draft comments (`mark_latest` / `latest_comment_id`), and filter `GET /api/issues` via `needs_decision`, `direct_only`, `human_only`, `since_comment_id`, `publish_check_needed`, and `topic_cleanup_needed`.
 - **Remote Streamable HTTP MCP (11 tools, OAuth 2.1 + PKCE)**: `https://<your-domain>/api/mcp`
 
 ```bash

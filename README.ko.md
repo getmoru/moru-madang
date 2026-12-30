@@ -89,6 +89,7 @@ GitHub에서 새 저장소를 **Private**으로 만듭니다. (예: `내아이�
 
 - **REST API + OpenAPI 3.1**: `GET /api/openapi.json` · [HTTP API 안내](./docs/HTTP_API.md)
 - 자동 클레임은 `open`에만 적용합니다. `blocked`(보류/막힘)를 재개할 때만 `in_progress`와 `resume: true`를 함께 보냅니다.
+- 워크플로 필드·필터: 결정 요청(`needs_decision`, `decision_question`), 발행 예약·완료 링크(`scheduled_at`, `published_url`), 최신 초안 표시(`mark_latest` / `latest_comment_id`)를 지원하며, `GET /api/issues`에서 `needs_decision`, `direct_only`, `human_only`, `since_comment_id`, `publish_check_needed`, `topic_cleanup_needed`로 필터링할 수 있습니다.
 - **Remote Streamable HTTP MCP (11개 툴, OAuth 2.1 + PKCE)**: `https://<내마당도메인>/api/mcp`
 
 ```bash
