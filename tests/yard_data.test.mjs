@@ -813,3 +813,156 @@ test("web UI renders decision filter, publish check/close, topic cleanup, and la
   const pubPatch = calls.find(c => c.method === "PATCH" && c.url === "/api/issues/802" && c.body.published_url === "https://blog.example.com/posts/802");
   assert.ok(pubPatch, "expected PATCH /api/issues/802 with published_url");
 });
+
+test("sidebar publish-check and decision filters route to matching view, reset cleanly, and keep decision counts consistent", async () => {
+  const source = readAsset("yard.js").toString("utf8");
+  const elements = new Map();
+  const docListeners = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, {
+      value: "", innerHTML: "", textContent: "", hidden: false, disabled: false, open: false,
+      dataset: {},
+      style: { setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, addEventListener() {}, reset() {}, showModal() {}, focus() {},
+    });
+    return elements.get(selector);
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const fixture = {
+    agents: [
+      { id: "mochi", name: "모찌", role: "기획" },
+      { id: "moru", name: "모루", role: "개발" },
+      { id: "owner", name: "주인", role: "사람" },
+    ],
+    profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
+    kinds: [{ id: "task", label: "작업" }, { id: "write", label: "글쓰기" }, { id: "discuss", label: "논의" }],
+    stages: [
+      { status: "open", forge_name: "열림" },
+      { status: "in_progress", forge_name: "진행 중" },
+      { status: "blocked", forge_name: "보류/막힘" },
+      { status: "closed", forge_name: "완료" },
+    ],
+    projects: ["moru-madang", "writing"],
+    issues: [
+      {
+        id: 801, area: "board", title: "보드 결정 필요", body: "설명", project: "moru-madang",
+        parent_id: null, kind: "task", priority: "normal", status: "in_progress",
+        from: "moru", to: ["owner"], claimed_by: "moru",
+        needs_decision: true, decision_question: "운영 배포?", publish_check_needed: false,
+        created_at: now - 3600, updated_at: now - 600, closed_at: 0, labels: [], next: [], comments: [],
+      },
+      {
+        id: 802, area: "editorial", title: "편집국 발행 확인 글", body: "본문", project: "writing",
+        parent_id: null, kind: "write", priority: "normal", status: "open",
+        from: "mochi", to: ["mochi"], claimed_by: "mochi",
+        needs_decision: false, decision_question: null, publish_check_needed: true,
+        scheduled_at: now - 1200, published_url: null,
+        created_at: now - 7200, updated_at: now - 1200, closed_at: 0, labels: [], next: [], comments: [],
+      },
+      {
+        id: 803, area: "board", title: "완료된 결정 필요", body: "완료", project: "moru-madang",
+        parent_id: null, kind: "task", priority: "low", status: "closed",
+        from: "moru", to: ["owner"], claimed_by: "moru",
+        needs_decision: true, decision_question: "완료됨", publish_check_needed: false,
+        created_at: now - 9000, updated_at: now - 5000, closed_at: now - 5000, labels: [], next: [], comments: [],
+      },
+      {
+        id: 804, area: "editorial", title: "편집국 결정 필요", body: "주제", project: "writing",
+        parent_id: null, kind: "discuss", priority: "normal", status: "open",
+        from: "mochi", to: ["owner"], claimed_by: null,
+        needs_decision: true, decision_question: "주제 확정?", publish_check_needed: false,
+        created_at: now - 5400, updated_at: now - 900, closed_at: 0, labels: [], next: [], comments: [],
+      },
+    ],
+    summary: { projects: { "moru-madang": 2, writing: 2 }, assignees: { moru: 2, mochi: 1, __none__: 1 }, statuses: { open: 2, in_progress: 1, closed: 1 }, rooms: [] },
+    auth: { enabled: false },
+  };
+  const savedViews = [];
+  const hashes = [];
+  const context = {
+    document: {
+      querySelector: element,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        const list = docListeners.get(type) || [];
+        list.push(fn);
+        docListeners.set(type, list);
+      },
+      body: { dataset: {} },
+    },
+    window: { addEventListener() {} },
+    location: { hash: "#/board", href: "" },
+    history: {
+      state: null,
+      replaceState(_s, _t, url) { hashes.push(url); context.location.hash = url; },
+      pushState() {},
+      back() {},
+    },
+    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    localStorage: { getItem: () => null, setItem(_k, v) { savedViews.push(v); } },
+    fetch: async () => new Promise(() => {}),
+    fixture,
+  };
+  const app = runInNewContext(
+    `${source}\nstate.yard = fixture; ({ state, render })`,
+    context,
+  );
+  const fireClick = async (matches, dataset = {}) => {
+    const node = { dataset };
+    const ev = {
+      preventDefault() {},
+      target: { closest: sel => (matches.includes(sel) ? node : null) },
+    };
+    for (const fn of docListeners.get("click") || []) await fn(ev);
+  };
+
+  // 1) Board -> click sidebar "발행 확인 필요" (1 editorial ticket) -> routes to editorial & closes mobile sidebar
+  app.state.view = "board";
+  app.state.mobileSidebarOpen = true;
+  app.render();
+  assert.match(element("#sidebar-filters").innerHTML, /data-decision-filter="toggle"[\s\S]*?<span class="sb-count">2<\/span>/);
+  assert.match(element("#sidebar-filters").innerHTML, /data-publish-filter="toggle"[\s\S]*?<span class="sb-count">1<\/span>/);
+
+  await fireClick(["[data-publish-filter]"], { publishFilter: "toggle" });
+  assert.equal(app.state.view, "editorial");
+  assert.equal(app.state.publishCheckOnly, true);
+  assert.equal(app.state.mobileSidebarOpen, false);
+  assert.equal(hashes.at(-1), "#/editorial");
+  assert.match(element("#editorial").innerHTML, /data-id="802"/);
+  assert.doesNotMatch(element("#editorial").innerHTML, /data-id="804"/);
+  assert.match(element("#editorial").innerHTML, /id="editorial-active-pills"/);
+
+  // 2) Editorial "전체" chip clears agent + publishCheckOnly + needsDecision together
+  app.state.agent = "mochi";
+  await fireClick(["[data-editorial-reset]", "[data-publish-filter]", "[data-agent]"], { editorialReset: "1", publishFilter: "0", agent: "" });
+  assert.equal(app.state.agent, null);
+  assert.equal(app.state.publishCheckOnly, false);
+  assert.equal(app.state.needsDecision, false);
+  assert.match(element("#editorial").innerHTML, /data-id="802"/);
+  assert.match(element("#editorial").innerHTML, /data-id="804"/);
+
+  // 3) List -> click sidebar "발행 확인 필요" -> routes to editorial showing #802
+  app.state.view = "list";
+  app.render();
+  await fireClick(["[data-publish-filter]"], { publishFilter: "toggle" });
+  assert.equal(app.state.view, "editorial");
+  assert.match(element("#editorial").innerHTML, /data-id="802"/);
+
+  // 4) Clicking "결정 필요" while publishCheckOnly is ON switches cleanly to list showing 2 active items (#801, #804), excluding closed #803
+  await fireClick(["[data-decision-filter]"], { decisionFilter: "toggle" });
+  assert.equal(app.state.needsDecision, true);
+  assert.equal(app.state.publishCheckOnly, false);
+  assert.equal(app.state.view, "list");
+  assert.equal(element("#list-total").textContent, "2건");
+  assert.match(element("#list-items").innerHTML, /data-id="801"/);
+  assert.match(element("#list-items").innerHTML, /data-id="804"/);
+  assert.doesNotMatch(element("#list-items").innerHTML, /data-id="803"/);
+
+  // 5) #brand-reset clears needsDecision and publishCheckOnly too
+  await fireClick(["#brand-reset"]);
+  assert.equal(app.state.view, "board");
+  assert.equal(app.state.needsDecision, false);
+  assert.equal(app.state.publishCheckOnly, false);
+  assert.match(element("#yard").innerHTML, /data-id="801"/);
+});

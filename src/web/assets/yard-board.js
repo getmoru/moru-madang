@@ -198,28 +198,32 @@ function renderEditorial() {
   const allEd = editorialIssues();
   const activeEd = allEd.filter(i => i.status !== "closed");
   const items = allEd.filter(i => {
-    if (state.publishCheckOnly && !i.publish_check_needed) return false;
-    if (state.needsDecision && !i.needs_decision) return false;
+    if (state.publishCheckOnly && !isPublishCheckNeeded(i)) return false;
+    if (state.needsDecision && !isDecisionNeeded(i)) return false;
     if (state.agent && !involves(i, state.agent)) return false;
     if (!state.query) return true;
     const q = state.query.toLowerCase();
     return `${i.id} ${i.title} ${i.body || ""}`.toLowerCase().includes(q);
   });
-  const pubCheckCnt = allEd.filter(i => i.publish_check_needed).length;
+  const pubCheckCnt = allEd.filter(isPublishCheckNeeded).length;
+  const isAllOn = !state.agent && !state.publishCheckOnly && !state.needsDecision;
   const agentChips = [
-    `<button class="chip ${state.agent && !state.publishCheckOnly ? "" : (!state.agent && !state.publishCheckOnly ? "on" : "")}" data-agent="" data-publish-filter="0">전체 <span class="chip-count">${activeEd.length}</span></button>`,
-    `<button class="chip ${state.publishCheckOnly ? "on" : ""}" data-publish-filter="toggle">발행 확인 필요 <span class="chip-count">${pubCheckCnt}</span></button>`,
+    `<button class="chip ${isAllOn ? "on" : ""}" data-editorial-reset="1" data-agent="" data-publish-filter="0" data-decision-filter="0" type="button">전체 <span class="chip-count">${activeEd.length}</span></button>`,
+    `<button class="chip ${state.publishCheckOnly ? "on" : ""}" data-publish-filter="toggle" type="button">발행 확인 필요 <span class="chip-count">${pubCheckCnt}</span></button>`,
     ...state.yard.agents.map(base => {
       const a = agentInfo(base.id);
       const cnt = activeEd.filter(i => involves(i, a.id)).length;
-      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${agentIconSmall(a)}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
+      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}" type="button">${agentIconSmall(a)}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
     }),
   ].join("");
+  const activePills = activeFilterPillsHtml();
   const hIdx = buildHierarchyIndex(state.yard.issues);
   const stages = ["open", "in_progress", "blocked", "closed"];
-  const cols = stages.map(st => {
-    const colItems = items.filter(i => i.status === st);
-    return `<section class="col" aria-label="${EDITORIAL_STAGE_LABELS[st]}">
+  const boardBody = !items.length && _hasActiveFilters()
+    ? `<div class="board-empty-state"><p>조건에 맞는 일감이 없습니다.</p><button class="btn-ghost empty-reset-btn" data-reset-all-filters="1" type="button">필터 모두 해제</button></div>`
+    : stages.map(st => {
+      const colItems = items.filter(i => i.status === st);
+      return `<section class="col" aria-label="${EDITORIAL_STAGE_LABELS[st]}">
       <header class="col-head">
         <div class="col-title-wrap">
           <span class="status-dot st-${st}"></span>
@@ -231,7 +235,7 @@ function renderEditorial() {
         ${colItems.length ? colItems.map(it => renderCard(it, hIdx)).join("") : `<p class="empty-col">항목 없음</p>`}
       </div>
     </section>`;
-  }).join("");
+    }).join("");
 
   $("#editorial").innerHTML = `
     <div class="editorial-banner">
@@ -247,8 +251,9 @@ function renderEditorial() {
     <div class="filter-row" style="padding:0 2px;">
       <span class="filter-label">참여자</span>
       <div class="chip-group">${agentChips}</div>
+      ${activePills ? `<div class="active-filter-pills" id="editorial-active-pills">${activePills}</div>` : ""}
     </div>
-    <div class="board" style="--cols:${stages.length}">${cols}</div>`;
+    <div class="board" style="--cols:${stages.length}">${boardBody}</div>`;
 }
 
 // Keep cards in their confirmed column until the shared status request succeeds.

@@ -56,10 +56,42 @@ function chatRooms() {
   return state.yard.issues.filter(i => i.kind === "chat" && i.status !== "cancelled");
 }
 
+function isActiveTicket(issue) {
+  return Boolean(issue && issue.status !== "closed" && issue.status !== "cancelled");
+}
+
+function isDecisionNeeded(issue) {
+  return Boolean(issue && (issue.area === "board" || issue.area === "editorial") && isActiveTicket(issue) && issue.needs_decision);
+}
+
+function isPublishCheckNeeded(issue) {
+  return Boolean(issue && (issue.area === "board" || issue.area === "editorial") && isActiveTicket(issue) && issue.publish_check_needed);
+}
+
+function listIssues() {
+  if (state.needsDecision || state.publishCheckOnly) {
+    return [...boardIssues(), ...editorialIssues()];
+  }
+  return boardIssues();
+}
+
+function resolveAttentionView(currentView, filterKind) {
+  const pred = filterKind === "publish" ? isPublishCheckNeeded : isDecisionNeeded;
+  const boardHas = boardIssues().some(pred);
+  const editorialHas = editorialIssues().some(pred);
+  if (boardHas && editorialHas) return "list";
+  if (editorialHas && !boardHas) return "editorial";
+  if (boardHas && !editorialHas) {
+    return currentView === "board" || currentView === "list" ? currentView : "list";
+  }
+  if (filterKind === "publish") return "editorial";
+  return ["board", "list", "editorial"].includes(currentView) ? currentView : "list";
+}
+
 function matchesFilters(issue) {
   if (state.status && issue.status !== state.status) return false;
-  if (state.needsDecision && !issue.needs_decision) return false;
-  if (state.publishCheckOnly && !issue.publish_check_needed) return false;
+  if (state.needsDecision && !isDecisionNeeded(issue)) return false;
+  if (state.publishCheckOnly && !isPublishCheckNeeded(issue)) return false;
   if (state.project === "__none__") {
     if (issue.project) return false;
   } else if (state.project && issue.project !== state.project) {
