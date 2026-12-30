@@ -106,10 +106,33 @@ document.addEventListener("click", async e => {
     state.project = null;
     state.agent = null;
     state.kind = null;
+    state.needsDecision = false;
+    state.publishCheckOnly = false;
     state.query = "";
     const searchEl = $("#search-input");
     if (searchEl) searchEl.value = "";
     listPageNumber = 1;
+    render();
+    return;
+  }
+  const decFilter = e.target.closest("[data-decision-filter]");
+  if (decFilter) {
+    const mode = decFilter.dataset.decisionFilter;
+    state.needsDecision = mode === "toggle" ? !state.needsDecision : mode === "1";
+    if (decFilter.dataset.publishFilter === "0") state.publishCheckOnly = false;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (!["board", "list", "editorial"].includes(state.view)) state.view = "list";
+    render();
+    return;
+  }
+  const pubFilter = e.target.closest("[data-publish-filter]");
+  if (pubFilter && !decFilter) {
+    const mode = pubFilter.dataset.publishFilter;
+    state.publishCheckOnly = mode === "toggle" ? !state.publishCheckOnly : mode === "1";
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (!["board", "list", "editorial"].includes(state.view)) state.view = "editorial";
     render();
     return;
   }
@@ -279,6 +302,25 @@ document.addEventListener("click", async e => {
     return;
   }
 
+  if (e.target.closest("#clear-decision-btn") && state.openId != null) {
+    await updateIssueMeta({ needs_decision: false, decision_question: null }, "결정 필요를 해제했습니다");
+    return;
+  }
+  if (e.target.closest("#publish-confirm-btn") && state.openId != null) {
+    const urlVal = ($("#publish-url-input")?.value || "").trim();
+    if (!urlVal.startsWith("https://")) {
+      toast("발행 주소는 https:// 로 시작해야 합니다", "err");
+      return;
+    }
+    await updateIssueMeta({ published_url: urlVal }, "발행 확인 후 완료 처리했습니다");
+    return;
+  }
+  const latestBtn = e.target.closest("[data-mark-latest-comment]");
+  if (latestBtn && state.openId != null) {
+    const cid = Number(latestBtn.dataset.markLatestComment);
+    await updateIssueMeta({ latest_comment_id: cid }, `최신본 → #${cid}`);
+    return;
+  }
   if (e.target.closest("#mark-seen-btn") && state.openId != null) {
     const actor = $("#move-actor") ? $("#move-actor").value : defaultAuthor();
     try {

@@ -58,6 +58,8 @@ const state = {
   agent: null,
   status: null,
   kind: null,
+  needsDecision: false,
+  publishCheckOnly: false,
   query: "",
   showCancelled: false,
   showAllClosed: false,

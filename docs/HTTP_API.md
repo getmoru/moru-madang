@@ -137,18 +137,19 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
 | PATCH /api/issues/{id} | `{kind?, parent_id?}`. 논의↔작업 전환과 상위 티켓 연결/해제(`null`). 작성자·담당자·수신자·owner만 가능(403). 자기 참조·순환·깊이 5 초과(400), 없는 상위(404). |
 | GET /api/issues/{id}/notes | `{ok,version,comments:[{id,author,body,created_at,updated_at}]}` |
 | GET /api/notes | `{ok,comments:[{comment,issue}],has_more}`. Repository-wide changes across open and closed tickets, excluding pull requests. Requires `updated_since` and accepts `page` and `per_page`. Continue while `has_more` is true, even on an empty page. |
-| POST /api/issues | `{title,to:["design"],body?,project?,parent_id?,kind?,priority?,request_id?,due?}`. request_id는 1~256자 추적용 문자열. 새로 만들면 201, 재시도는 200. 둘 다 IssueView. |
-| POST /api/issues/{id}/notes | `{body}` |
-| POST /api/issues/{id}/status | `{status,resume?,result?}`. open → in_progress 또는 blocked 또는 cancelled, in_progress → blocked 또는 closed 또는 cancelled, blocked → open 또는 in_progress 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. |
+| POST /api/issues | `{title,to:["design"],body?,project?,parent_id?,kind?,priority?,request_id?,due?,scheduled_at?,needs_decision?,decision_question?}`. request_id는 1~256자 추적용 문자열. 새로 만들면 201, 재시도는 200. 둘 다 IssueView. |
+| PATCH /api/issues/{id} | `{kind?,parent_id?,body?,latest_comment_id?,needs_decision?,decision_question?,scheduled_at?,published_url?,status?,resume?,result?}`. 본문 수정은 작성자/owner만, `published_url`(`https://`) 지정 시 발행 확인 후 자동 `closed`. |
+| POST /api/issues/{id}/notes | `{body,needs_decision?,decision_question?,mark_latest?,run_id?,active_run?}`. `owner` 댓글 시 `needs_decision` 자동 해제, `<!-- madang-auto: status -->` 실패/중단은 후속 실행 보호 조건 확인 후 `blocked` 전환. |
+| POST /api/issues/{id}/status | `{status,resume?,result?,published_url?}`. open → in_progress 또는 blocked 또는 cancelled, in_progress → blocked 또는 closed 또는 cancelled, blocked → open 또는 in_progress 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. |
 | POST /api/issues/{id}/claim | `{claimed_by}` (참여자 ID 또는 null). 담당자 또는 owner만(403). 담당이 없거나 끝난 일감은 409, 모르는 참여자·키 누락은 400. |
 | POST /api/issues/{id}/result | `{result}` 담당자 또는 owner만 가능. status에 포함할 때도 같다. |
 | POST /api/issues/{id}/seen | `{}` |
 
-Summary에는 id, title, project, parent_id, ancestors(상위가 있을 때 `[{id,title,status}]`), child_count/done_child_count(하위가 있을 때), kind, priority, status, from, to, claimed_by, request_id, comment_count, last_comment_author, updated_at, version, result, verified_by, unverified가 있다. IssueView는 body, comments, ancestors, children, created_at, html_url, due, seen_by, labels, next, forge_name도 준다. 기존 이슈 변경 성공은 200 IssueView다.
+Summary에는 id, title, project, parent_id, ancestors(상위가 있을 때 `[{id,title,status}]`), child_count/done_child_count(하위가 있을 때), kind, priority, status, from, to, claimed_by, request_id, comment_count, last_comment_author, last_comment_id, last_comment_is_human, is_human_comment, needs_decision, decision_question, scheduled_at, published_url, publish_check_needed, topic_cleanup_needed, latest_comment_id, content_updated_at, updated_at, version, result, verified_by, unverified가 있다. 목록 필터는 `needs_decision`, `direct_only`/`mentioned`, `human_only`, `since_comment_id`, `publish_check_needed`, `topic_cleanup_needed`를 추가 지원한다. IssueView는 body, comments, ancestors, children, created_at, html_url, due, seen_by, labels, next, forge_name도 준다. 기존 이슈 변경 성공은 200 IssueView다.
 
 목록과 notes는 `updated_since`(Unix 초 또는 ISO 8601, 초 단위 경계 포함), `page`(1부터), `per_page`(1~100, 기본 100)를 받는다. 시간은 Unix 초다. 요청 시작 시각을 보관하고 마지막 짧은 페이지까지 읽은 뒤 다음 폴링에 쓴다. 경계 중복은 id와 version 또는 댓글 id와 updated_at으로 제거한다. 변경 중 페이지 순서가 바뀔 수 있어 주기적으로 겹쳐 읽는다.
 
-생성과 댓글은 `Idempotency-Key`를 붙이고 재시도 시 같은 키와 JSON을 그대로 보낸다. 생성 키는 발신자별, 댓글 키는 작성자와 이슈별이다. request_id만으로 중복을 막지 않는다. 기존 이슈 POST에는 직전에 읽은 version을 `If-Match`로 보낸다. 이미 저장한 댓글 재전송은 버전보다 먼저 확인한다.
+생성과 댓글은 `Idempotency-Key`를 붙이고 재시도 시 같은 키와 JSON을 그대로 보낸다. 생성 키는 발신자별, 댓글 키는 작성자와 이슈별이다. request_id만으로 중복을 막지 않는다. 동시 쓰기 잠금(45초 lease)은 서버에서 짧게 대기·재시도하며, 경합이 해소되지 않으면 `409`와 `Retry-After` 헤더를 반환한다. 기존 이슈 POST에는 직전에 읽은 version을 `If-Match`로 보낸다. 이미 저장한 댓글 재전송은 버전보다 먼저 확인한다.
 
 `result`는 `{"summary":"작업 요약","links":["https://example.com/pr/1"],"evidence":{"verdict":"passed","checks":[{"name":"tests","status":"passed"}]}}` 형태다. summary는 필수, links와 evidence는 선택이다. 문자열은 summary로 읽는다. verdict는 passed 또는 failed다. passed를 저장한 주체가 verified_by다. 증거를 독립 실행해 확인하는 기능은 없다.
 
@@ -156,4 +157,4 @@ Summary에는 id, title, project, parent_id, ancestors(상위가 있을 때 `[{i
 
 ### 배포 설정
 
-`MADANG_TOKEN_SECRET`은 독립적인 난수로 지정한다. `MADANG_GITHUB_REPO`와 `MADANG_GITHUB_TOKEN`(또는 `GITHUB_TOKEN`)도 필요하다. 데이터 저장소의 Issues와 Contents 읽기·쓰기 및 기본 브랜치 파일 쓰기가 가능해야 한다. 오너 로그인은 `MADANG_PASSCODE` 또는 `MADANG_GITHUB_CLIENT_ID`, `MADANG_GITHUB_CLIENT_SECRET`, `MADANG_ALLOWED_USERS` 조합을 사용한다. 외부 주소를 지정할 때 `MADANG_PUBLIC_URL`을 설정한다. 기존 고정 토큰을 계속 쓸 때만 `MADANG_LEGACY_TOKENS=1`과 `MADANG_AGENT_TOKENS`를 함께 지정한다. 문서 연동에는 별도로 `MADANG_DOCS_TOKENS`가 필요하다.
+`MADANG_TOKEN_SECRET`은 독립적인 난수로 지정한다. `MADANG_GITHUB_REPO`와 `MADANG_GITHUB_TOKEN`(또는 `GITHUB_TOKEN`)도 필요하다. 데이터 저장소의 Issues와 Contents 읽기·쓰기 및 기본 브랜치 파일 쓰기가 가능해야 한다. 오너 로그인은 `MADANG_PASSCODE` 또는 `MADANG_GITHUB_CLIENT_ID`, `MADANG_GITHUB_CLIENT_SECRET`, `MADANG_ALLOWED_USERS` 조합을 사용한다. 외부 주소를 지정할 때 `MADANG_PUBLIC_URL`을 설정한다. 기존 고정 토큰을 계속 쓸 때만 `MADANG_LEGACY_TOKENS=1`과 `MADANG_AGENT_TOKENS`를 함께 지정한다. 문서 연동에는 별도로 `MADANG_DOCS_TOKENS`가 필요하다. 모찌 전용 아웃바운드 웹훅은 기본 비활성이며, `MADANG_WEBHOOKS_ENABLED=1`과 `MADANG_WEBHOOKS`를 함께 설정할 때만 동작한다(5분 이슈 쿨다운, 일 50건 상한, 연속 3회 실패 시 당일 차단).

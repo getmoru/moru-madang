@@ -114,8 +114,14 @@ function renderCard(issue, hIdx = buildHierarchyIndex(state.yard?.issues || []))
   const projectPill = issue.project ? `<span class="pill pill-project">${esc(issue.project)}</span>` : "";
   const kindPill = `<span class="pill pill-kind-${esc(kind)}">${esc(KIND_LABELS[kind] || kind)}</span>`;
   const prioPill = issue.priority === "high" ? `<span class="pill pill-prio-high">긴급</span>` : "";
+  const decisionPill = issue.needs_decision ? `<span class="pill pill-decision">결정 필요</span>` : "";
+  const pubCheckPill = issue.publish_check_needed ? `<span class="pill pill-publish-check">발행 확인 필요</span>` : "";
+  const topicCleanupPill = issue.topic_cleanup_needed ? `<span class="pill pill-topic-cleanup">글감 정리</span>` : "";
   const overduePill = isOverdue(issue) ? `<span class="pill pill-overdue">기한 지남</span>` : "";
   const samplePill = t.sample ? `<span class="pill pill-sample">예시</span>` : "";
+  const decisionLine = issue.needs_decision && issue.decision_question
+    ? `<p class="card-decision-q">${esc(issue.decision_question)}</p>`
+    : "";
   const claimed = issue.claimed_by ? `<span class="ava claimed">담당 ${esc(agentInfo(issue.claimed_by).name)}</span>` : "";
   const lastBody = last ? stripMetaComments(last.body) : "";
   const foot = last
@@ -129,10 +135,11 @@ function renderCard(issue, hIdx = buildHierarchyIndex(state.yard?.issues || []))
     ${parentBar}
     <div class="card-top">
       <span class="issue-no">#${issue.id}</span>
-      ${projectPill}${kindPill}${prioPill}${overduePill}${samplePill}
+      ${projectPill}${kindPill}${decisionPill}${pubCheckPill}${topicCleanupPill}${prioPill}${overduePill}${samplePill}
       <span class="card-time" title="${esc(when(issue.updated_at))}">${ago(issue.updated_at)}</span>
     </div>
     <h3 class="card-title">${esc(t.text)}</h3>
+    ${decisionLine}
     <div class="card-route">
       ${agentPill(issue.from)}
       <span class="route-arrow">→</span>
@@ -191,13 +198,17 @@ function renderEditorial() {
   const allEd = editorialIssues();
   const activeEd = allEd.filter(i => i.status !== "closed");
   const items = allEd.filter(i => {
+    if (state.publishCheckOnly && !i.publish_check_needed) return false;
+    if (state.needsDecision && !i.needs_decision) return false;
     if (state.agent && !involves(i, state.agent)) return false;
     if (!state.query) return true;
     const q = state.query.toLowerCase();
     return `${i.id} ${i.title} ${i.body || ""}`.toLowerCase().includes(q);
   });
+  const pubCheckCnt = allEd.filter(i => i.publish_check_needed).length;
   const agentChips = [
-    `<button class="chip ${state.agent ? "" : "on"}" data-agent="">전체 <span class="chip-count">${activeEd.length}</span></button>`,
+    `<button class="chip ${state.agent && !state.publishCheckOnly ? "" : (!state.agent && !state.publishCheckOnly ? "on" : "")}" data-agent="" data-publish-filter="0">전체 <span class="chip-count">${activeEd.length}</span></button>`,
+    `<button class="chip ${state.publishCheckOnly ? "on" : ""}" data-publish-filter="toggle">발행 확인 필요 <span class="chip-count">${pubCheckCnt}</span></button>`,
     ...state.yard.agents.map(base => {
       const a = agentInfo(base.id);
       const cnt = activeEd.filter(i => involves(i, a.id)).length;

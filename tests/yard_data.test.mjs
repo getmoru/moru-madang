@@ -669,3 +669,147 @@ test("rich text links Madang md attachments and keeps image embeds", () => {
   assert.match(renderInlineMd("![chart](/api/uploads/2026-12/1-abc.png)"), /<img class="md-img"/);
   assert.doesNotMatch(renderInlineMd("[x](javascript:alert(1))"), /<a /);
 });
+
+test("web UI renders decision filter, publish check/close, topic cleanup, and latest draft controls", async () => {
+  const source = readAsset("yard.js").toString("utf8");
+  const elements = new Map();
+  const docListeners = new Map();
+  const calls = [];
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, {
+      value: "", innerHTML: "", textContent: "", hidden: false, disabled: false, open: false,
+      style: { setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, addEventListener() {}, reset() {}, showModal() {}, focus() {},
+    });
+    return elements.get(selector);
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const fixture = {
+    agents: [
+      { id: "mochi", name: "모찌", role: "기획" },
+      { id: "moru", name: "모루", role: "개발" },
+      { id: "owner", name: "주인", role: "사람" },
+    ],
+    profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
+    kinds: [{ id: "task", label: "작업" }, { id: "write", label: "글쓰기" }, { id: "discuss", label: "논의" }],
+    stages: [
+      { status: "open", forge_name: "맡겨짐" },
+      { status: "in_progress", forge_name: "달굼" },
+      { status: "blocked", forge_name: "보류" },
+      { status: "closed", forge_name: "거둠" },
+    ],
+    projects: ["moru-madang", "writing"],
+    issues: [
+      {
+        id: 801, title: "대표님 결정 필요 안건", body: "설명", project: "moru-madang",
+        parent_id: null, kind: "task", priority: "normal", status: "in_progress", area: "board",
+        from: "duet", to: ["moru"], claimed_by: "moru",
+        needs_decision: true, decision_question: "운영 배포 진행할까요?",
+        publish_check_needed: false, topic_cleanup_needed: false,
+        latest_comment_id: 502,
+        created_at: now - 3600, updated_at: now - 600, closed_at: 0,
+        labels: ["status:in_progress"], next: [{ status: "closed", forge_name: "거둠", action: "완료" }],
+        comments: [
+          { id: 501, author: "mochi", body: "초안 v1", created_at: now - 1800 },
+          { id: 502, author: "mochi", body: "최종본 v2", created_at: now - 600 },
+        ],
+      },
+      {
+        id: 802, title: "예약 발행 글", body: "글 본문", project: "writing",
+        parent_id: null, kind: "write", priority: "normal", status: "open", area: "editorial",
+        from: "mochi", to: ["mochi"], claimed_by: null,
+        needs_decision: false, decision_question: null,
+        scheduled_at: now - 1200, published_url: null,
+        publish_check_needed: true, topic_cleanup_needed: false,
+        latest_comment_id: null,
+        created_at: now - 7200, updated_at: now - 1200, closed_at: 0,
+        labels: ["kind:write"], next: [{ status: "in_progress", forge_name: "달굼", action: "진행 시작" }],
+        comments: [],
+      },
+      {
+        id: 803, title: "오래된 글감", body: "주제", project: "writing",
+        parent_id: null, kind: "discuss", priority: "low", status: "open", area: "editorial",
+        from: "mochi", to: ["all"], claimed_by: null,
+        needs_decision: false, decision_question: null,
+        publish_check_needed: false, topic_cleanup_needed: true,
+        latest_comment_id: null,
+        created_at: now - 10 * 86400, updated_at: now - 10 * 86400, closed_at: 0,
+        labels: ["kind:discuss"], next: [],
+        comments: [],
+      },
+    ],
+    summary: { projects: { "moru-madang": 1, writing: 2 }, assignees: { moru: 1, __none__: 2 }, statuses: { open: 2, in_progress: 1 }, rooms: [] },
+    auth: { enabled: false },
+  };
+  const context = {
+    document: {
+      querySelector: element,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        const list = docListeners.get(type) || [];
+        list.push(fn);
+        docListeners.set(type, list);
+      },
+      body: { dataset: {} },
+    },
+    window: { addEventListener() {} },
+    location: { hash: "", href: "" },
+    history: { state: null, replaceState() {}, pushState() {}, back() {} },
+    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: async (url, opt = {}) => {
+      calls.push({ url, method: opt.method || "GET", body: opt.body ? JSON.parse(opt.body) : null });
+      return { ok: true, status: 200, async json() { return url === "/api/yard" ? fixture : fixture.issues[0]; } };
+    },
+    fixture,
+  };
+  const app = runInNewContext(
+    `${source}\nstate.yard = fixture; ({ state, renderSidebar, renderBoard, renderEditorial, renderDrawer })`,
+    context,
+  );
+
+  // 1) Sidebar shows decision & publish-check filter counters
+  app.renderSidebar();
+  const sbHtml = element("#sidebar-filters").innerHTML;
+  assert.match(sbHtml, /data-decision-filter="toggle"[\s\S]*결정 필요[\s\S]*<span class="sb-count">1<\/span>/);
+  assert.match(sbHtml, /data-publish-filter="toggle"[\s\S]*발행 확인 필요[\s\S]*<span class="sb-count">1<\/span>/);
+
+  // 2) Board renders decision badge + one-line question; editorial renders publish-check & topic-cleanup pills
+  app.renderBoard();
+  const boardHtml = element("#yard").innerHTML;
+  assert.match(boardHtml, /pill-decision">결정 필요/);
+  assert.match(boardHtml, /card-decision-q">운영 배포 진행할까요\?/);
+
+  app.renderEditorial();
+  const edHtml = element("#editorial").innerHTML;
+  assert.match(edHtml, /pill-publish-check">발행 확인 필요/);
+  assert.match(edHtml, /pill-topic-cleanup">글감 정리/);
+
+  // 3) Drawer shows decision box + latest draft pill on #502 + mark-latest button on #501
+  app.state.openId = 801;
+  await app.renderDrawer(801, false);
+  const drawer801 = element("#drawer-body").innerHTML;
+  assert.match(drawer801, /drawer-decision-box/);
+  assert.match(drawer801, /pill-latest-draft">최신본/);
+  assert.match(drawer801, /data-mark-latest-comment="501"/);
+
+  // 4) Clicking mark-latest sends PATCH /api/issues/801 with latest_comment_id: 501
+  const mkClick = target => ({ target: { closest: sel => (sel === target.sel ? target : null) } });
+  for (const fn of docListeners.get("click") || []) {
+    await fn(mkClick({ sel: "[data-mark-latest-comment]", dataset: { markLatestComment: "501" } }));
+  }
+  const latestPatch = calls.find(c => c.method === "PATCH" && c.url === "/api/issues/801" && c.body.latest_comment_id === 501);
+  assert.ok(latestPatch, "expected PATCH /api/issues/801 with latest_comment_id=501");
+
+  // 5) Editorial drawer shows publish URL box and confirms publication via PATCH
+  app.state.openId = 802;
+  await app.renderDrawer(802, false);
+  assert.match(element("#drawer-body").innerHTML, /id="publish-url-input"/);
+  element("#publish-url-input").value = "https://blog.example.com/posts/802";
+  for (const fn of docListeners.get("click") || []) {
+    await fn(mkClick({ sel: "#publish-confirm-btn" }));
+  }
+  const pubPatch = calls.find(c => c.method === "PATCH" && c.url === "/api/issues/802" && c.body.published_url === "https://blog.example.com/posts/802");
+  assert.ok(pubPatch, "expected PATCH /api/issues/802 with published_url");
+});

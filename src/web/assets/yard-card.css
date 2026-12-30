@@ -72,6 +72,79 @@
   color: var(--danger);
 }
 
+.pill-decision {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.pill-publish-check {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.pill-topic-cleanup {
+  background: var(--surface-subtle);
+  color: var(--ink-3);
+}
+
+.pill-latest-draft {
+  background: var(--emerald-bg);
+  color: var(--emerald);
+}
+
+.card-decision-q {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--amber-bg);
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.drawer-decision-box,
+.drawer-publish-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  margin-bottom: 12px;
+}
+
+.drawer-decision-box {
+  background: var(--amber-bg);
+}
+
+.drawer-decision-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-decision-q {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.publish-url-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.comment-item.is-latest-draft {
+  border-color: var(--emerald);
+}
+
 .pill-overdue {
   background: var(--danger);
   color: #ffffff;

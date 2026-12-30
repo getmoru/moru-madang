@@ -1,6 +1,21 @@
 import { fetchChangedNotes } from './_notes.mjs';
 import { ticketProtocol } from "./_hq.mjs";
 const { change, digest, fail, locked, page, sinceQuery, reassign, writeResult } = ticketProtocol();
+import issueWorkflows from "./_issue-workflows.mjs";
+const {
+  applyWorkflowUpdate,
+  computeEditorialSignals,
+  filterIssuesAdvanced,
+  isHumanActor,
+  isMentionedForAgent,
+  normalizeDecisionPatch,
+  parseAutoStatusNote,
+  parseScheduledAt,
+  shouldBlockOnAutoStatus,
+  validatePublishedUrl,
+} = issueWorkflows;
+import webhooks from "./_webhooks.mjs";
+const { deliverAgentWebhooks, scheduleWebhookDelivery } = webhooks;
 // Vercel Serverless adapter for moru-madang (zero external npm dependencies, Node 20+).
 // Serves the same frontend assets from src/web/assets/ and speaks directly to
 // GitHub Issues API (private or public repo) with stateless HMAC-signed session cookies.
@@ -395,7 +410,7 @@ function claimTool() {
 function updateTool() {
   return {
     name: "madang_update",
-    description: "Update an existing issue's kind (e.g. turn a discuss ticket into task in place instead of creating a new ticket) and/or link/unlink its parent_id.",
+    description: "Update an existing issue's kind, parent_id, body (author/owner), latest_comment_id, needs_decision/decision_question, scheduled_at, published_url (auto-closes on confirm), or status (open, in_progress, blocked, closed, cancelled).",
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -405,6 +420,15 @@ function updateTool() {
         kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"], description: "New issue kind" },
         parent_id: { type: ["integer", "null"], description: "Parent issue ID to link, or null to unlink" },
         parent: { type: ["integer", "null"], description: "Alias for parent_id" },
+        body: { type: "string", description: "Updated issue body (author or owner only)" },
+        latest_comment_id: { type: ["integer", "null"], description: "Mark a comment ID as the latest draft/version, or null to clear" },
+        needs_decision: { type: "boolean", description: "Whether owner decision is needed" },
+        decision_question: { type: ["string", "null"], description: "One-line decision question for the owner (max 300 chars)" },
+        scheduled_at: { type: ["string", "integer", "null"], description: "Scheduled publish time (ISO 8601 or Unix seconds)" },
+        published_url: { type: ["string", "null"], description: "Published https:// URL; setting it confirms publication and closes the issue" },
+        status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
+        resume: { type: "boolean", description: "Explicitly resume a blocked issue" },
+        result: { type: ["object", "string"], description: "Optional result summary and links when moving to closed" },
       },
     },
   };
@@ -413,7 +437,7 @@ function updateTool() {
 function statusTool() {
   return {
     name: "madang_status",
-    description: "Update an issue status. in_progress claims it; closed finishes it (the assigned agent may close an in_progress issue, with a result). Get the owner's approval before outward actions such as sending, publishing or deleting. cancelled is creator/owner only.",
+    description: "Update an issue status. in_progress claims it; closed finishes it (the assigned agent may close an in_progress issue, with a result or published_url). Get the owner's approval before outward actions such as sending, publishing or deleting. cancelled is creator/owner only.",
     inputSchema: {
       type: "object",
       required: ["id", "status"],
@@ -423,6 +447,34 @@ function statusTool() {
         status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
         resume: { type: "boolean", description: "Explicitly resume a blocked issue. Never set for automatic claims." },
         result: { type: ["object","string"], description: "Optional result summary and links when moving to closed" },
+        published_url: { type: "string", description: "Optional published https:// URL when closing" },
+      },
+    },
+  };
+}
+
+function listTool() {
+  return {
+    name: "madang_list",
+    description: "List compact summaries of issues and lounge rooms (no full body/comments — call madang_get for full text). Always check open related issues with madang_list before creating a new ticket. Defaults to items addressed to you (including to:all). Pass all_recipients=true to see every agent's issues.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Filter by project slug (e.g. moru, writing, keyflow)" },
+        kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
+        to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
+        all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
+        status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
+        parent_id: { type: "integer", description: "Filter to direct sub-tickets of a parent issue ID" },
+        needs_decision: { type: "boolean", description: "Filter to issues requiring owner decision" },
+        direct_only: { type: "boolean", description: "Exclude to:all-only issues; match direct to or human-commented claimed issues" },
+        mentioned: { type: "boolean", description: "Alias for direct_only" },
+        human_only: { type: "boolean", description: "Filter to issues whose latest activity is from the human owner account" },
+        since_comment_id: { type: "integer", description: "Only return issues with last_comment_id greater than this ID" },
+        publish_check_needed: { type: "boolean", description: "Filter to open scheduled issues past scheduled_at without published_url" },
+        topic_cleanup_needed: { type: "boolean", description: "Filter to stale editorial discuss tickets needing cleanup" },
+        page:{type:"integer"}, per_page:{type:"integer"}, updated_since:{type:["integer","string"]}, request_id:{type:"string"},
+        include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
       },
     },
   };
@@ -430,23 +482,7 @@ function statusTool() {
 
 function mcpTools() {
   return [
-    {
-      name: "madang_list",
-      description: "List compact summaries of issues and lounge rooms (no full body/comments — call madang_get for full text). Always check open related issues with madang_list before creating a new ticket. Defaults to items addressed to you (including to:all). Pass all_recipients=true to see every agent's issues.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          project: { type: "string", description: "Filter by project slug (e.g. moru, writing, keyflow)" },
-          kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
-          to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
-          all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
-          status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
-          parent_id: { type: "integer", description: "Filter to direct sub-tickets of a parent issue ID" },
-          page:{type:"integer"}, per_page:{type:"integer"}, updated_since:{type:["integer","string"]}, request_id:{type:"string"},
-          include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
-        },
-      },
-    },
+    listTool(),
     {
       name: "madang_get",
       description: "Get full details, all comments, ancestor chain (a > b > c), and child sub-tickets for a single issue or lounge chat room.",
@@ -473,6 +509,9 @@ function mcpTools() {
           kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"], description: "Use write for blog/writing work so it lands on the editorial desk (default task)." },
           priority: { type: "string", enum: ["low", "normal", "high"] },
           due: { type: "string", description: "Optional ISO 8601 due date" },
+          scheduled_at: { type: ["string", "integer"], description: "Optional scheduled publish time (ISO 8601 or Unix seconds)" },
+          needs_decision: { type: "boolean", description: "Flag that owner decision is needed" },
+          decision_question: { type: "string", description: "One-line decision question for the owner" },
           parent_id: { type: ["integer", "null"], description: "Optional parent issue ID to link as a sub-ticket (a > b > c)" },
           parent: { type: ["integer", "null"], description: "Alias for parent_id" },
         },
@@ -489,6 +528,11 @@ function mcpTools() {
           idempotency_key:{type:"string"}, if_match:{type:"string"},
           id: { type: "integer", description: "Issue or lounge room number" },
           body: { type: "string", description: "Comment or chat message body (never include secrets)" },
+          needs_decision: { type: "boolean", description: "Optional: flag or clear owner decision needed" },
+          decision_question: { type: ["string", "null"], description: "Optional one-line decision question" },
+          mark_latest: { type: "boolean", description: "Mark this comment as the issue's latest draft/version" },
+          run_id: { type: "string", description: "Optional run identifier for auto-status notes" },
+          active_run: { type: "boolean", description: "Set true if another run is still active to prevent auto-blocking" },
         },
       },
     },
@@ -549,9 +593,11 @@ function mcpTools() {
   ];
 }
 
-export function toCompactSummary(issue, childCounts = null, byId = null) {
+export function toCompactSummary(issue, childCounts = null, byId = null, targetAgent = null) {
   const counts = childCounts?.get(issue.id);
   const ancestors = byId && issue.parent_id != null ? computeAncestors(issue, byId) : null;
+  const signals = computeEditorialSignals(issue);
+  const lastIsHuman = Boolean(issue.last_comment_is_human);
   return {
     version:issue.version, result:issue.result, verified_by:issue.verified_by,
     request_id:issue.request_id, unverified:issue.unverified,
@@ -569,6 +615,18 @@ export function toCompactSummary(issue, childCounts = null, byId = null) {
     claimed_by: issue.claimed_by,
     comment_count: issue.comment_count ?? (issue.comments ? issue.comments.length : 0),
     last_comment_author: issue.last_comment_author || null,
+    last_comment_id: issue.last_comment_id ?? null,
+    last_comment_is_human: lastIsHuman,
+    is_human_comment: lastIsHuman,
+    needs_decision: Boolean(issue.needs_decision),
+    decision_question: issue.decision_question ?? null,
+    scheduled_at: issue.scheduled_at ?? null,
+    published_url: issue.published_url ?? null,
+    publish_check_needed: signals.publish_check_needed,
+    topic_cleanup_needed: signals.topic_cleanup_needed,
+    latest_comment_id: issue.latest_comment_id ?? null,
+    content_updated_at: issue.content_updated_at || issue.updated_at,
+    ...(targetAgent ? { mentioned: isMentionedForAgent(issue, targetAgent) } : {}),
     updated_at: issue.updated_at,
   };
 }
@@ -596,8 +654,8 @@ async function runMcpTool(cfg, callerAgent, name, args = {}, originUrl = null) {
     if (parentFilter.provided) {
       issues = issues.filter(i => i.parent_id === parentFilter.value);
     }
+    const target = args.to ? String(args.to).trim().toLowerCase() : callerAgent;
     if (!args.all_recipients) {
-      const target = args.to ? String(args.to).trim().toLowerCase() : callerAgent;
       if (target) {
         issues = issues.filter(i => i.to.includes(target) || i.to.includes("all"));
       }
@@ -607,7 +665,8 @@ async function runMcpTool(cfg, callerAgent, name, args = {}, originUrl = null) {
       issues = issues.filter(i => i.status === s);
     }
     if (args.request_id) issues = issues.filter(i => i.request_id === args.request_id);
-    return page(issues,args).map(i => toCompactSummary(i, childCounts, byId));
+    issues = filterIssuesAdvanced(issues, args, target);
+    return page(issues,args).map(i => toCompactSummary(i, childCounts, byId, target));
   }
   if (name === "madang_get") {
     const id = Number(args.id);
@@ -912,6 +971,8 @@ async function createTicket(cfg,from,body,key) {
     fail(400,"프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다");
   }
   const due = body.due ? (typeof body.due === "number" ? body.due : isoToUnix(body.due)) : null;
+  const decision = normalizeDecisionPatch(body);
+  const scheduled = parseScheduledAt(body.scheduled_at);
   const parentInput = readParentInput(body);
   const receipt = key && {key:digest([from,key]), hash:digest(body)};
   const request_id = body.request_id ?? null;
@@ -921,7 +982,20 @@ async function createTicket(cfg,from,body,key) {
     const existing = (await fetchYardIssues(cfg)).filter(g => !g.pull_request).map(g => ghToIssue(g, []));
     parent_id = validateParentLink({ parentId: parentInput.value, issues: existing });
   }
-  const draft = { project,parent_id,kind,priority,due,from,to,claimed_by:null,status:"open",result:null,seen_by:[],request_id,receipt };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const draft = {
+    project, parent_id, kind, priority, due, from, to, claimed_by: null, status: "open",
+    result: null, seen_by: [], request_id, receipt,
+    needs_decision: Boolean(decision.needs_decision),
+    decision_question: decision.decision_question ?? null,
+    scheduled_at: scheduled.provided ? scheduled.value : null,
+    published_url: null,
+    latest_comment_id: null,
+    last_comment_id: null,
+    last_comment_is_human: false,
+    content_updated_at: nowSec,
+    active_run_id: null,
+  };
   const create = async () => {
     if (receipt) {
       const previous = (await fetchYardIssues(cfg)).find(g => !g.pull_request && decodeIssueBody(g.body).meta.receipt?.key === receipt.key);
@@ -936,7 +1010,12 @@ async function createTicket(cfg,from,body,key) {
     invalidateIssueCache();
     return [201,ghToIssue(gh)];
   };
-  return await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
+  const [statusCode, created] = await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
+  if (statusCode === 201) {
+    const pending = scheduleWebhookDelivery(deliverAgentWebhooks({ event: "issue.created", issue: created, actor: from, repo: cfg.repo }));
+    if (pending) await pending;
+  }
+  return [statusCode, created];
 }
 
 // claimed_by must be present: an empty body must never release someone's claim.
@@ -948,7 +1027,8 @@ function claimTarget(args) {
 }
 
 async function mutate(cfg,id,actor,op,args,match,key) {
-  return locked(cfg,id,ghFetch,async () => {
+  let webhookJob = null;
+  const result = await locked(cfg,id,ghFetch,async () => {
     const issue = await fetchIssue(cfg,id);
     const receipt = key && digest([actor,id,key]);
     if (op === "notes" && receipt) {
@@ -966,32 +1046,87 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       if (!issue.to.includes(actor) && !issue.to.includes("all")) fail(409,"Not a recipient");
       change(issue,actor,args,TRANSITIONS);
       issue[COMMANDS] = {...issue[COMMANDS],[key]:digest(args)};
-    } else if (op === "status") change(issue,actor,args,TRANSITIONS);
-    else if (op === "claim") reassign(issue,actor,claimTarget(args));
+    } else if (op === "status") {
+      const published = validatePublishedUrl(args.published_url);
+      if (published.provided && published.value) {
+        issue.published_url = published.value;
+        if (!("result" in args)) args = { ...args, result: { summary: `발행 완료: ${published.value}`, links: [published.value] } };
+      }
+      change(issue,actor,args,TRANSITIONS);
+      if (issue.status === "in_progress") {
+        issue.active_run_id = typeof args.run_id === "string" && args.run_id.trim() ? args.run_id.trim().slice(0, 64) : null;
+      }
+    } else if (op === "claim") reassign(issue,actor,claimTarget(args));
     else if (op === "update") {
       const parentInput = readParentInput(args);
-      const allIssues = parentInput.provided && parentInput.value != null
-        ? (await fetchYardIssues(cfg)).filter(g => !g.pull_request).map(g => ghToIssue(g, []))
-        : [];
-      applyMetaUpdate({ issue, actor, args, validKinds: VALID_KINDS, issues: allIssues });
+      const hasKind = "kind" in (args || {}) && args.kind !== undefined;
+      let changed = false;
+      if (parentInput.provided || hasKind) {
+        const allIssues = parentInput.provided && parentInput.value != null
+          ? (await fetchYardIssues(cfg)).filter(g => !g.pull_request).map(g => ghToIssue(g, []))
+          : [];
+        applyMetaUpdate({ issue, actor, args, validKinds: VALID_KINDS, issues: allIssues });
+        changed = true;
+      } else {
+        const canEditMeta = actor === "owner" || actor === issue.from || actor === issue.claimed_by
+          || (Array.isArray(issue.to) && (issue.to.includes(actor) || issue.to.includes("all")));
+        if (!canEditMeta && !("status" in (args || {})) && !("body" in (args || {}))) {
+          fail(403, "작성자, 담당자, 수신자 또는 주인(owner)만 티켓을 수정할 수 있습니다");
+        }
+      }
+      if (applyWorkflowUpdate({ issue, actor, args, change, transitions: TRANSITIONS, closeDenial })) changed = true;
+      if (!changed) fail(400, "변경할 필드를 하나 이상 지정해 주세요");
     }
     else if (op === "result") writeResult(issue,actor,args.result);
     else if (op === "seen") {
       if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
     } else {
+      const noteText = args.body.trim();
       const prefix = receipt ? "<!-- madang-key: "+receipt+" -->\n" : "";
-      await ghFetch(cfg,"/issues/"+id+"/comments",{method:"POST",
-        body:JSON.stringify({body:encodeCommentBody(actor,prefix+args.body.trim())})});
+      const createdComment = await ghFetch(cfg,"/issues/"+id+"/comments",{method:"POST",
+        body:JSON.stringify({body:encodeCommentBody(actor,prefix+noteText)})});
       invalidateIssueCache();
       issue.last_comment_author = actor;
+      if (Number.isSafeInteger(createdComment?.id)) issue.last_comment_id = createdComment.id;
+      issue.last_comment_is_human = isHumanActor(actor);
+      issue.content_updated_at = Math.floor(Date.now() / 1000);
+      const decision = normalizeDecisionPatch(args);
+      if (decision.provided) {
+        if ("needs_decision" in decision) issue.needs_decision = decision.needs_decision;
+        if ("decision_question" in decision) issue.decision_question = decision.decision_question;
+      } else if (isHumanActor(actor) && issue.needs_decision) {
+        issue.needs_decision = false;
+        issue.decision_question = null;
+      }
+      if (args.mark_latest === true && Number.isSafeInteger(createdComment?.id)) {
+        issue.latest_comment_id = createdComment.id;
+      }
+      const autoNote = parseAutoStatusNote(noteText);
+      if (autoNote.isAuto && autoNote.kind === "started" && (args.run_id || autoNote.runId)) {
+        issue.active_run_id = String(args.run_id || autoNote.runId).slice(0, 64);
+      }
+      const autoBlocked = shouldBlockOnAutoStatus({
+        issue, actor, noteBody: noteText, runId: args.run_id || null, activeRun: args.active_run === true,
+      });
+      if (autoBlocked) issue.status = "blocked";
       // The comment is already stored; failing here would make a keyless retry post it twice.
-      try { await patchIssueMetaOnly(cfg,issue); } catch {}
-      return fetchIssue(cfg,id);
+      try {
+        if (autoBlocked) await patchIssue(cfg, issue);
+        else await patchIssueMetaOnly(cfg, issue);
+      } catch {}
+      const refreshed = await fetchIssue(cfg, id);
+      webhookJob = { event: "note.created", issue: refreshed, actor, noteBody: noteText, noteId: createdComment?.id, repo: cfg.repo };
+      return refreshed;
     }
     const updated = await patchIssue(cfg,issue);
     invalidateIssueCache();
     return updated;
   });
+  if (webhookJob) {
+    const pending = scheduleWebhookDelivery(deliverAgentWebhooks(webhookJob));
+    if (pending) await pending;
+  }
+  return result;
 }
 
 async function fetchProfilesFromGitHub(cfg, { bypassCache = false } = {}) {
@@ -1342,6 +1477,17 @@ function openApiSpec(req) {
             seen_by: { type: "array", items: { type: "string" } },
             comment_count: { type: "integer" },
             last_comment_author: { type: ["string", "null"] },
+            last_comment_id: { type: ["integer", "null"] },
+            last_comment_is_human: { type: "boolean" },
+            is_human_comment: { type: "boolean" },
+            needs_decision: { type: "boolean" },
+            decision_question: { type: ["string", "null"] },
+            scheduled_at: { type: ["integer", "null"] },
+            published_url: { type: ["string", "null"] },
+            publish_check_needed: { type: "boolean" },
+            topic_cleanup_needed: { type: "boolean" },
+            latest_comment_id: { type: ["integer", "null"] },
+            content_updated_at: { type: "integer" },
             comments: { type: "array", items: { type: "object" } },
             labels: { type: "array", items: { type: "string" } },
             next: { type: "array", items: { type: "object" } },
@@ -1417,6 +1563,13 @@ function issueReadPaths() {
             { name: "kind", in: "query", schema: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] } },
             { name: "project", in: "query", schema: { type: "string" } },
             { name: "parent_id", in: "query", schema: { type: "integer" } },
+            { name: "needs_decision", in: "query", schema: { type: "boolean" } },
+            { name: "direct_only", in: "query", schema: { type: "boolean" } },
+            { name: "mentioned", in: "query", schema: { type: "boolean" } },
+            { name: "human_only", in: "query", schema: { type: "boolean" } },
+            { name: "since_comment_id", in: "query", schema: { type: "integer" } },
+            { name: "publish_check_needed", in: "query", schema: { type: "boolean" } },
+            { name: "topic_cleanup_needed", in: "query", schema: { type: "boolean" } },
             { name: "all_recipients", in: "query", schema: { type: "boolean" } },
             { name: "include_closed", in: "query", schema: { type: "boolean" } },
           ],
@@ -1770,11 +1923,15 @@ function toIssueView(issue) {
     forge_name: FORGE_NAMES[status] || status,
     action: ACTION_NAMES[status] || status,
   }));
+  const signals = computeEditorialSignals(issue);
   return {
     ...issue,
     parent_id: issue.parent_id ?? null,
     area: issueArea(issue),
     forge_name: FORGE_NAMES[issue.status] || issue.status,
+    is_human_comment: Boolean(issue.last_comment_is_human),
+    publish_check_needed: signals.publish_check_needed,
+    topic_cleanup_needed: signals.topic_cleanup_needed,
     labels: issueLabels(issue),
     next,
   };
@@ -1833,9 +1990,10 @@ function ghToIssue(gh, comments = []) {
     if (status === "done") status = "in_progress"; // retired stage still stored on old issues
   }
 
-  const lastCommentAuthor = comments.length
-    ? comments[comments.length - 1].author
-    : (meta.last_comment_author || null);
+  const lastComment = comments.length ? comments[comments.length - 1] : null;
+  const lastCommentAuthor = lastComment ? lastComment.author : (meta.last_comment_author || null);
+  const lastCommentId = lastComment?.id ?? (Number.isSafeInteger(meta.last_comment_id) ? meta.last_comment_id : null);
+  const lastCommentIsHuman = lastCommentAuthor ? isHumanActor(lastCommentAuthor) : Boolean(meta.last_comment_is_human);
 
   return {
     [DOCS_RECEIPT]: meta.docs_sync, [KEY]:meta.receipt, [COMMANDS]:meta.docs_commands,
@@ -1858,6 +2016,15 @@ function ghToIssue(gh, comments = []) {
     seen_by: Array.isArray(meta.seen_by) ? meta.seen_by : [],
     comment_count: typeof gh.comments === "number" ? gh.comments : comments.length,
     last_comment_author: lastCommentAuthor,
+    last_comment_id: lastCommentId,
+    last_comment_is_human: lastCommentIsHuman,
+    needs_decision: Boolean(meta.needs_decision),
+    decision_question: typeof meta.decision_question === "string" && meta.decision_question.trim() ? meta.decision_question.trim() : null,
+    scheduled_at: typeof meta.scheduled_at === "number" ? meta.scheduled_at : null,
+    published_url: typeof meta.published_url === "string" && meta.published_url.trim() ? meta.published_url.trim() : null,
+    latest_comment_id: Number.isSafeInteger(meta.latest_comment_id) && meta.latest_comment_id > 0 ? meta.latest_comment_id : null,
+    content_updated_at: typeof meta.content_updated_at === "number" && meta.content_updated_at > 0 ? meta.content_updated_at : isoToUnix(gh.updated_at),
+    active_run_id: typeof meta.active_run_id === "string" && meta.active_run_id.trim() ? meta.active_run_id.trim() : null,
     comments,
     created_at: isoToUnix(gh.created_at),
     updated_at: isoToUnix(gh.updated_at),
@@ -1916,6 +2083,7 @@ function decodeGitHubComment(comment, fallbackId) {
     updated_at: isoToUnix(comment.updated_at || comment.created_at),
     [KEY]: decoded.body.match(/^<!-- madang-key: ([a-f0-9]{64}) -->\n/)?.[1],
     author: decoded.author,
+    is_human: isHumanActor(decoded.author),
     body: decoded.body.replace(/^<!-- madang-key: [a-f0-9]{64} -->\n/, ""),
     created_at: isoToUnix(comment.created_at),
   };
@@ -1930,8 +2098,8 @@ async function fetchIssue(cfg, id, since) {
   return ghToIssue(gh, comments);
 }
 
-async function patchIssueMetaOnly(cfg, issue) {
-  const meta = {
+function buildIssueMeta(issue) {
+  return {
     project: issue.project,
     parent_id: issue.parent_id ?? null,
     kind: issue.kind,
@@ -1944,36 +2112,32 @@ async function patchIssueMetaOnly(cfg, issue) {
     result: issue.result,
     seen_by: issue.seen_by,
     last_comment_author: issue.last_comment_author || null,
-    docs_sync: issue[DOCS_RECEIPT], receipt: issue[KEY], docs_commands:issue[COMMANDS],
-    request_id:issue.request_id, verified_by:issue.verified_by, revision:digest(issue.version),
+    last_comment_id: issue.last_comment_id ?? null,
+    last_comment_is_human: Boolean(issue.last_comment_is_human),
+    needs_decision: Boolean(issue.needs_decision),
+    decision_question: issue.decision_question ?? null,
+    scheduled_at: issue.scheduled_at ?? null,
+    published_url: issue.published_url ?? null,
+    latest_comment_id: issue.latest_comment_id ?? null,
+    content_updated_at: issue.content_updated_at || issue.updated_at || 0,
+    active_run_id: issue.active_run_id ?? null,
+    docs_sync: issue[DOCS_RECEIPT], receipt: issue[KEY], docs_commands: issue[COMMANDS],
+    request_id: issue.request_id, verified_by: issue.verified_by, revision: digest(issue.version),
   };
+}
+
+async function patchIssueMetaOnly(cfg, issue) {
   await ghFetch(cfg, `/issues/${issue.id}`, {
     method: "PATCH",
-    body: JSON.stringify({ body: encodeIssueBody(issue.body, meta) }),
+    body: JSON.stringify({ body: encodeIssueBody(issue.body, buildIssueMeta(issue)) }),
   });
 }
 
 async function patchIssue(cfg, issue) {
   const labels = issueLabels(issue);
   await ensureLabels(cfg, labels);
-  const meta = {
-    project: issue.project,
-    parent_id: issue.parent_id ?? null,
-    kind: issue.kind,
-    priority: issue.priority,
-    due: issue.due,
-    from: issue.from,
-    to: issue.to,
-    claimed_by: issue.claimed_by,
-    status: issue.status,
-    result: issue.result,
-    seen_by: issue.seen_by,
-    last_comment_author: issue.last_comment_author || null,
-    docs_sync: issue[DOCS_RECEIPT], receipt: issue[KEY], docs_commands:issue[COMMANDS],
-    request_id:issue.request_id, verified_by:issue.verified_by, revision:digest(issue.version),
-  };
   const payload = {
-    body: encodeIssueBody(issue.body, meta),
+    body: encodeIssueBody(issue.body, buildIssueMeta(issue)),
     labels,
     state: issue.status === "closed" || issue.status === "cancelled" ? "closed" : "open",
   };
@@ -2773,9 +2937,10 @@ export default async function handler(req, res) {
         const q = url.searchParams;
         const bool = v => v === "1" || v === "true";
         const args = {};
-        for (const k of ["project", "kind", "to", "status", "parent_id", "parent", "updated_since","page","per_page","request_id"]) if (q.get(k)) args[k] = q.get(k);
-        if (bool(q.get("all_recipients"))) args.all_recipients = true;
-        if (bool(q.get("include_closed"))) args.include_closed = true;
+        for (const k of ["project", "kind", "to", "status", "parent_id", "parent", "updated_since","page","per_page","request_id","since_comment_id"]) if (q.get(k)) args[k] = q.get(k);
+        for (const k of ["all_recipients", "include_closed", "needs_decision", "direct_only", "mentioned", "human_only", "is_human_comment", "publish_check_needed", "topic_cleanup_needed"]) {
+          if (bool(q.get(k))) args[k] = true;
+        }
         if (args.to && !VALID_AGENTS.has(String(args.to).toLowerCase())) {
           return sendJson(res, 400, { error: `알 수 없는 참여자입니다: ${args.to}` });
         }
@@ -2822,6 +2987,7 @@ export default async function handler(req, res) {
 
     return sendJson(res, 404, { error: "Not found" });
   } catch (err) {
+    if (err.retryAfter) res.setHeader("Retry-After", String(err.retryAfter));
     return sendJson(res, err.statusCode || 500, { error: err.message || "서버 오류" });
   }
 }

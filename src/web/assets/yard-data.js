@@ -58,6 +58,8 @@ function chatRooms() {
 
 function matchesFilters(issue) {
   if (state.status && issue.status !== state.status) return false;
+  if (state.needsDecision && !issue.needs_decision) return false;
+  if (state.publishCheckOnly && !issue.publish_check_needed) return false;
   if (state.project === "__none__") {
     if (issue.project) return false;
   } else if (state.project && issue.project !== state.project) {

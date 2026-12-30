@@ -43,7 +43,13 @@ function _renderSidebarFilters(summary, allBoard) {
   const filtersEl = $("#sidebar-filters");
   if (!filtersEl) return;
   const scope = `<span class="sb-scope-tag" title="편집국·수다방 포함 전체 기준">전체</span>`;
+  const decisionCount = (state.yard?.issues || []).filter(i => i.needs_decision && i.status !== "closed" && i.status !== "cancelled").length;
+  const publishCheckCount = (state.yard?.issues || []).filter(i => i.publish_check_needed).length;
   filtersEl.innerHTML = `
+    <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">확인 필요 ${scope}</span>${(state.needsDecision || state.publishCheckOnly) ? `<button class="sb-clear" data-decision-filter="0" data-publish-filter="0" type="button">해제</button>` : ""}</div><div class="sb-list">
+      <button class="sb-item ${state.needsDecision ? "on" : ""}" data-decision-filter="toggle" type="button"><span class="sb-item-left"><span class="status-dot st-blocked"></span><span class="sb-item-text">결정 필요</span></span><span class="sb-count">${decisionCount}</span></button>
+      <button class="sb-item ${state.publishCheckOnly ? "on" : ""}" data-publish-filter="toggle" type="button"><span class="sb-item-left"><span class="status-dot st-in_progress"></span><span class="sb-item-text">발행 확인 필요</span></span><span class="sb-count">${publishCheckCount}</span></button>
+    </div></div>
     <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">상태 ${scope}</span>${state.status ? `<button class="sb-clear" data-status-filter="" type="button">해제</button>` : ""}</div><div class="sb-list">${statusItems}</div></div>
     <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">프로젝트 ${scope}</span>${state.project ? `<button class="sb-clear" data-project="" type="button">해제</button>` : ""}</div><div class="sb-list">${projectItems}</div></div>
     <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">담당자 ${scope}</span>${state.agent ? `<button class="sb-clear" data-agent="" type="button">해제</button>` : ""}</div><div class="sb-list">${assigneeItems}</div></div>`;
@@ -93,11 +99,13 @@ function renderSidebar() {
 }
 
 function _hasActiveFilters() {
-  return Boolean(state.status || state.project || state.agent || state.kind || state.query);
+  return Boolean(state.status || state.project || state.agent || state.kind || state.needsDecision || state.publishCheckOnly || state.query);
 }
 
 function activeFilterPillsHtml() {
   const pills = [];
+  if (state.needsDecision) pills.push(`<button class="active-pill" data-decision-filter="0" type="button">결정 필요 ${UI_ICONS.closeSm}</button>`);
+  if (state.publishCheckOnly) pills.push(`<button class="active-pill" data-publish-filter="0" type="button">발행 확인 필요 ${UI_ICONS.closeSm}</button>`);
   if (state.status) pills.push(`<button class="active-pill" data-status-filter="" type="button">상태: ${esc(STAGE_LABELS[state.status] || state.status)} ${UI_ICONS.closeSm}</button>`);
   if (state.project) pills.push(`<button class="active-pill" data-project="" type="button">프로젝트: ${esc(state.project === "__none__" ? "미지정" : state.project)} ${UI_ICONS.closeSm}</button>`);
   if (state.agent) {
@@ -130,6 +138,9 @@ function renderListRow(entry) {
   const kind = issue.kind || "task";
   const proj = issue.project ? `<span class="pill pill-project-subtle">${esc(issue.project)}</span>` : `<span class="list-muted">—</span>`;
   const prio = issue.priority === "high" ? `<span class="pill pill-prio-high">긴급</span>` : "";
+  const decisionPill = issue.needs_decision ? `<span class="pill pill-decision">결정 필요</span>` : "";
+  const pubCheckPill = issue.publish_check_needed ? `<span class="pill pill-publish-check">발행 확인 필요</span>` : "";
+  const topicCleanupPill = issue.topic_cleanup_needed ? `<span class="pill pill-topic-cleanup">글감 정리</span>` : "";
   const kindTag = kind !== "task" ? `<span class="pill pill-kind-neutral">${esc(KIND_LABELS[kind] || kind)}</span>` : "";
   const who = issue.claimed_by
     ? agentPill(issue.claimed_by, "list-ava")
@@ -153,7 +164,7 @@ function renderListRow(entry) {
       <div class="list-title-cell">
         ${treeLead}${parentCrumb}
         <span class="list-title-text">${esc(t.text)}</span>
-        ${familyPill}${prio}${kindTag}
+        ${familyPill}${decisionPill}${pubCheckPill}${topicCleanupPill}${prio}${kindTag}
       </div>
     </td>
     <td class="col-proj">${proj}</td>

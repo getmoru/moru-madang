@@ -52,6 +52,43 @@ function claimHtml(issue) {
     <button type="button" class="btn-ghost drawer-seen-btn" id="claim-release-btn">내려놓기</button>`;
 }
 
+function _drawerCommentsHtml(issue) {
+  return issue.comments.map(c => {
+    const isLatest = issue.latest_comment_id != null && issue.latest_comment_id === c.id;
+    return `
+    <li class="comment-item${isLatest ? " is-latest-draft" : ""}">
+      <div class="comment-head">
+        ${agentPill(c.author)}
+        <span>#${c.id}</span>
+        ${isLatest ? `<span class="pill pill-latest-draft">최신본</span>` : `<button type="button" class="btn-ghost drawer-seen-btn" data-mark-latest-comment="${c.id}">최신본 지정</button>`}
+        <time title="${esc(when(c.created_at))}">${ago(c.created_at)}</time>
+      </div>
+      <div class="comment-body md-body">${renderRichText(c.body)}</div>
+    </li>`;
+  }).join("");
+}
+
+function _drawerWorkflowBoxes(issue) {
+  const decisionBanner = issue.needs_decision
+    ? `<div class="drawer-decision-box" role="status">
+        <div class="drawer-decision-head">
+          <span class="pill pill-decision">대표님 결정 필요</span>
+          <button type="button" class="btn-ghost drawer-seen-btn" id="clear-decision-btn">결정 완료 해제</button>
+        </div>
+        ${issue.decision_question ? `<p class="drawer-decision-q">${esc(issue.decision_question)}</p>` : ""}
+      </div>`
+    : "";
+  const publishBox = (issue.area === "editorial" || issue.scheduled_at || issue.published_url) && issue.status !== "closed" && issue.status !== "cancelled"
+    ? `<div class="drawer-publish-box">
+        <div class="inline-row" style="width:100%">
+          <input type="url" id="publish-url-input" class="publish-url-input" placeholder="발행 주소 (https://...)" value="${esc(issue.published_url || "")}" aria-label="발행 주소">
+          <button type="button" class="btn-primary" id="publish-confirm-btn">발행 확인 후 닫기</button>
+        </div>
+      </div>`
+    : "";
+  return `${decisionBanner}${publishBox}`;
+}
+
 async function renderDrawer(id, fetchFresh = false) {
   let issue = state.yard && state.yard.issues.find(i => i.id === id);
   if (fetchFresh || !issue) {
@@ -77,15 +114,8 @@ async function renderDrawer(id, fetchFresh = false) {
   const hIdx = buildHierarchyIndex(state.yard?.issues || []);
   const lineageHtml = renderDrawerLineage(issue, hIdx);
   const childrenHtml = renderDrawerChildrenPanel(issue, hIdx);
-  const commentsHtml = issue.comments.map(c => `
-    <li class="comment-item">
-      <div class="comment-head">
-        ${agentPill(c.author)}
-        <span>#${c.id}</span>
-        <time title="${esc(when(c.created_at))}">${ago(c.created_at)}</time>
-      </div>
-      <div class="comment-body md-body">${renderRichText(c.body)}</div>
-    </li>`).join("");
+  const commentsHtml = _drawerCommentsHtml(issue);
+  const workflowBoxesHtml = _drawerWorkflowBoxes(issue);
 
   $("#drawer-body").innerHTML = `
     <header class="drawer-head">
@@ -121,6 +151,7 @@ async function renderDrawer(id, fetchFresh = false) {
 
     <div class="drawer-scroll">
       ${lineageHtml}
+      ${workflowBoxesHtml}
       <div class="body-box md-body ${bodyHtml ? "" : "empty"}">${bodyHtml || "내용이 없습니다."}</div>
 
       <div class="meta-wrap">
@@ -137,6 +168,8 @@ async function renderDrawer(id, fetchFresh = false) {
           <div><dt>할당 대상</dt><dd>${recipientsHtml(issue)}</dd></div>
           <div><dt>담당자</dt><dd>${claimHtml(issue)}</dd></div>
           <div><dt>기한</dt><dd>${issue.due ? `${esc(when(issue.due))}${isOverdue(issue) ? ` <span class="pill pill-overdue">지남</span>` : ""}` : `<span class="meta-muted">없음</span>`}</dd></div>
+          ${issue.scheduled_at ? `<div><dt>예약 시각</dt><dd>${esc(when(issue.scheduled_at))}${issue.publish_check_needed ? ` <span class="pill pill-publish-check">발행 확인 필요</span>` : ""}</dd></div>` : ""}
+          ${issue.published_url ? `<div><dt>발행 주소</dt><dd><a class="gh-link" href="${esc(issue.published_url)}" target="_blank" rel="noopener">${esc(issue.published_url)}</a></dd></div>` : ""}
           ${issue.seen_by && issue.seen_by.length ? `<div><dt>읽음</dt><dd>${issue.seen_by.map(s => agentPill(s)).join("")}</dd></div>` : ""}
           <div><dt>최근 수정</dt><dd>${esc(when(issue.updated_at))}</dd></div>
         </dl>

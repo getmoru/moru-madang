@@ -1,6 +1,60 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeDenial } from "./_status-policy.mjs";
 
+const DEFAULT_LOCK_LEASE_MS = 45_000;
+const DEFAULT_LOCK_MAX_WAIT_MS = 5_000;
+const DEFAULT_LOCK_RETRY_MS = 150;
+const _defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function _conflict409(message, retryAfter = 2) {
+  throw Object.assign(new Error(message), { statusCode: 409, retryAfter });
+}
+
+// GitHub Issues PATCH has no revision precondition. Serialize cooperating writers
+// via the Contents API's expected blob SHA. A crashed writer leaves a short bounded lease,
+// and contending writers wait briefly before returning 409 with Retry-After.
+async function _lockedWithDigest(digest, cfg, key, gh, action, opts = {}) {
+  const leaseMs = Number(opts.leaseMs ?? process.env.MADANG_LOCK_LEASE_MS ?? DEFAULT_LOCK_LEASE_MS);
+  const maxWaitMs = Number(opts.maxWaitMs ?? process.env.MADANG_LOCK_MAX_WAIT_MS ?? DEFAULT_LOCK_MAX_WAIT_MS);
+  const retryBaseMs = Number(opts.retryBaseMs ?? process.env.MADANG_LOCK_RETRY_MS ?? DEFAULT_LOCK_RETRY_MS);
+  const sleep = typeof opts.sleep === "function" ? opts.sleep : _defaultSleep;
+  const nowFn = typeof opts.now === "function" ? opts.now : Date.now;
+  const path = "/contents/.madang/locks/" + digest(key);
+  const put = (sha, value) => gh(cfg, path, { method: "PUT", body: JSON.stringify({
+    sha, message: "Madang write lease", content: Buffer.from(value).toString("base64"),
+  }) });
+  const deadline = nowFn() + Math.max(0, maxWaitMs);
+  let attempt = 0;
+  let lease = null;
+  while (!lease) {
+    let old;
+    try { old = await gh(cfg, path); } catch (e) { if (e.statusCode !== 404) throw e; }
+    const expiresAt = old ? Number(Buffer.from(old.content, "base64").toString().split(":")[0]) : 0;
+    const now = nowFn();
+    if (old && expiresAt > now) {
+      if (now >= deadline) _conflict409("Write in progress", Math.max(1, Math.min(10, Math.ceil((expiresAt - now) / 1000))));
+      const delay = Math.min(Math.max(10, retryBaseMs * Math.pow(1.5, attempt)), Math.max(10, deadline - now));
+      attempt += 1;
+      await sleep(delay);
+      continue;
+    }
+    try {
+      lease = await put(old?.sha, (now + Math.max(1000, leaseMs)) + ":" + randomUUID());
+    } catch (e) {
+      if ([409, 422].includes(e.githubStatus)) {
+        if (nowFn() >= deadline) _conflict409("Concurrent write", 2);
+        const delay = Math.min(Math.max(10, retryBaseMs * Math.pow(1.5, attempt)), Math.max(10, deadline - nowFn()));
+        attempt += 1;
+        await sleep(delay);
+        continue;
+      }
+      throw e;
+    }
+  }
+  try { return await action(); }
+  finally { try { await put(lease.content.sha, "0"); } catch {} }
+}
+
 export function ticketProtocol() {
   function fail(statusCode, message) {
     throw Object.assign(new Error(message), { statusCode });
@@ -36,7 +90,7 @@ export function ticketProtocol() {
       fail(409,"Invalid transition");
     const denied = closeDenial(issue, actor, next);
     if (denied) fail(403, denied);
-    if ("result" in args) {
+    if ("result" in args && args.result !== undefined) {
       if (next !== "closed") fail(400,"Result requires closed");
       writeResult(issue,actor,args.result,true);
     }
@@ -77,22 +131,6 @@ export function ticketProtocol() {
     return rows.filter(r => r.updated_at >= Math.floor(since)).slice((index-1)*size,index*size);
   }
 
-  // GitHub Issues PATCH has no revision precondition. Serialize cooperating writers
-  // via the Contents API's expected blob SHA. A crashed writer leaves a bounded lease.
-  async function locked(cfg, key, gh, action) {
-    const path = "/contents/.madang/locks/" + digest(key);
-    let old;
-    try { old = await gh(cfg,path); } catch(e) { if (e.statusCode !== 404) throw e; }
-    if (old && Number(Buffer.from(old.content,"base64").toString().split(":")[0]) > Date.now())
-      fail(409,"Write in progress");
-    const put = (sha, value) => gh(cfg,path,{ method:"PUT", body:JSON.stringify({
-      sha, message:"Madang write lease", content:Buffer.from(value).toString("base64")
-    }) });
-    let lease;
-    try { lease = await put(old?.sha, (Date.now()+900000)+":"+randomUUID()); }
-    catch(e) { if ([409,422].includes(e.githubStatus)) fail(409,"Concurrent write"); throw e; }
-    try { return await action(); }
-    finally { await put(lease.content.sha,"0"); }
-  }
+  const locked = (cfg, key, gh, action, opts) => _lockedWithDigest(digest, cfg, key, gh, action, opts);
   return { change, digest, fail, locked, page, reassign, sinceQuery, writeResult };
 }
