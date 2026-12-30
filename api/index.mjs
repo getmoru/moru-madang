@@ -430,6 +430,7 @@ function updateTool() {
         published_url: { type: ["string", "null"], description: "Published https:// URL; setting it closes an in_progress issue using standard close permissions" },
         status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
         resume: { type: "boolean", description: "Explicitly resume a blocked issue" },
+        run_id: { type: "string", description: "Optional active run identifier when moving to in_progress" },
         result: { type: ["object", "string"], description: "Optional result summary and links when moving to closed" },
       },
     },
@@ -448,6 +449,7 @@ function statusTool() {
         id: { type: "integer", description: "Issue number" },
         status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
         resume: { type: "boolean", description: "Explicitly resume a blocked issue. Never set for automatic claims." },
+        run_id: { type: "string", description: "Optional active run identifier when moving to in_progress" },
         result: { type: ["object","string"], description: "Optional result summary and links when moving to closed" },
         published_url: { type: "string", description: "Optional published https:// URL when closing" },
       },
@@ -628,6 +630,8 @@ export function toCompactSummary(issue, childCounts = null, byId = null, targetA
     topic_cleanup_needed: signals.topic_cleanup_needed,
     latest_comment_id: issue.latest_comment_id ?? null,
     content_updated_at: issue.content_updated_at || issue.updated_at,
+    active_run_id: issue.active_run_id ?? null,
+    auto_blocked_run_id: issue.auto_blocked_run_id ?? null,
     ...(targetAgent ? { mentioned: isMentionedForAgent(issue, targetAgent) } : {}),
     updated_at: issue.updated_at,
   };
@@ -997,6 +1001,7 @@ async function createTicket(cfg,from,body,key) {
     last_comment_is_human: false,
     content_updated_at: nowSec,
     active_run_id: null,
+    auto_blocked_run_id: null,
   };
   const create = async () => {
     if (receipt) {
@@ -1050,6 +1055,8 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       if (previous) return issue;
       if (!issue.to.includes(actor) && !issue.to.includes("all")) fail(409,"Not a recipient");
       change(issue,actor,args,TRANSITIONS);
+      issue.active_run_id = issue.status === "in_progress" ? normalizeRunId(args.run_id) : null;
+      issue.auto_blocked_run_id = null;
       issue[COMMANDS] = {...issue[COMMANDS],[key]:digest(args)};
     } else if (op === "status") {
       const published = validatePublishedUrl(args.published_url);
@@ -1064,7 +1071,14 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       change(issue, actor, nextArgs, TRANSITIONS);
       if (published.provided) issue.published_url = published.value;
       issue.active_run_id = issue.status === "in_progress" ? normalizeRunId(args.run_id) : null;
-    } else if (op === "claim") reassign(issue,actor,claimTarget(args));
+      issue.auto_blocked_run_id = null;
+    } else if (op === "claim") {
+      reassign(issue,actor,claimTarget(args));
+      if (issue.status !== "in_progress") {
+        issue.active_run_id = null;
+        issue.auto_blocked_run_id = null;
+      }
+    }
     else if (op === "update") {
       const parentInput = readParentInput(args);
       const hasKind = "kind" in (args || {}) && args.kind !== undefined;
@@ -1109,13 +1123,16 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       const startedRun = resolveAutoRunStart({ issue, actor, noteBody: noteText, runId: args.run_id || null });
       if (startedRun.matched) {
         issue.active_run_id = startedRun.runId;
+        issue.auto_blocked_run_id = null;
       }
       const autoBlocked = shouldBlockOnAutoStatus({
         issue, actor, noteBody: noteText, runId: args.run_id || null, activeRun: args.active_run === true,
       });
       if (autoBlocked) {
+        const blockedRunId = issue.active_run_id;
         issue.status = "blocked";
         issue.active_run_id = null;
+        issue.auto_blocked_run_id = blockedRunId;
       }
       // The comment is already stored; failing here would make a keyless retry post it twice.
       try {
@@ -1650,7 +1667,7 @@ function issueReadPaths() {
   };
 }
 
-function issueActionPaths() {
+function issueNoteActionPaths() {
   return {
       "/api/notes": {
         get: { summary: "List changed comments across open and closed tickets",
@@ -1677,7 +1694,14 @@ function issueActionPaths() {
                 schema: {
                   type: "object",
                   required: ["body"],
-                  properties: { body: { type: "string" } },
+                  properties: {
+                    body: { type: "string" },
+                    needs_decision: { type: "boolean" },
+                    decision_question: { type: ["string", "null"] },
+                    mark_latest: { type: "boolean" },
+                    run_id: { type: "string" },
+                    active_run: { type: "boolean" },
+                  },
                 },
               },
             },
@@ -1685,6 +1709,12 @@ function issueActionPaths() {
           responses: { "200": { description: "Updated IssueView" } },
         },
       },
+  };
+}
+
+function issueActionPaths() {
+  return {
+      ...issueNoteActionPaths(),
       "/api/issues/{id}/status": {
         post: {
           operationId: "setStatus",
@@ -1701,7 +1731,9 @@ function issueActionPaths() {
                   properties: {
                     status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
                     resume: { type: "boolean", description: "Explicitly resume a blocked issue. Never set for automatic claims." },
+                    run_id: { type: "string", description: "Optional active run identifier when moving to in_progress" },
                     result: { type: ["string","object"], description: "Optional result summary + links when moving to closed" },
+                    published_url: { type: "string", description: "Optional published https:// URL when closing" },
                   },
                 },
               },
@@ -1938,6 +1970,8 @@ function toIssueView(issue) {
   return {
     ...issue,
     parent_id: issue.parent_id ?? null,
+    active_run_id: issue.active_run_id ?? null,
+    auto_blocked_run_id: issue.auto_blocked_run_id ?? null,
     area: issueArea(issue),
     forge_name: FORGE_NAMES[issue.status] || issue.status,
     is_human_comment: Boolean(issue.last_comment_is_human),
@@ -2035,7 +2069,8 @@ function ghToIssue(gh, comments = []) {
     published_url: typeof meta.published_url === "string" && meta.published_url.trim() ? meta.published_url.trim() : null,
     latest_comment_id: Number.isSafeInteger(meta.latest_comment_id) && meta.latest_comment_id > 0 ? meta.latest_comment_id : null,
     content_updated_at: typeof meta.content_updated_at === "number" && meta.content_updated_at > 0 ? meta.content_updated_at : isoToUnix(gh.updated_at),
-    active_run_id: typeof meta.active_run_id === "string" && meta.active_run_id.trim() ? meta.active_run_id.trim() : null,
+    active_run_id: normalizeRunId(meta.active_run_id),
+    auto_blocked_run_id: normalizeRunId(meta.auto_blocked_run_id),
     comments,
     created_at: isoToUnix(gh.created_at),
     updated_at: isoToUnix(gh.updated_at),
@@ -2132,6 +2167,7 @@ function buildIssueMeta(issue) {
     latest_comment_id: issue.latest_comment_id ?? null,
     content_updated_at: issue.content_updated_at || issue.updated_at || 0,
     active_run_id: issue.active_run_id ?? null,
+    auto_blocked_run_id: issue.auto_blocked_run_id ?? null,
     docs_sync: issue[DOCS_RECEIPT], receipt: issue[KEY], docs_commands: issue[COMMANDS],
     request_id: issue.request_id, verified_by: issue.verified_by, revision: digest(issue.version),
   };

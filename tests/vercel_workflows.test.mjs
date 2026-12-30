@@ -604,5 +604,127 @@ test("Review follow-up: auto-fail requires authorized actor, exact leading marke
       body: { body: "<!-- madang-auto: status run=run-3 -->\n작업 실패: 상한 도달" },
     })).body);
     assert.equal(validBlock.status, "blocked");
+    assert.equal(validBlock.active_run_id, null);
+    assert.equal(validBlock.auto_blocked_run_id, "run-3");
+  });
+});
+
+test("#801 integration: REST run_id delivery, auto_blocked_run_id persistence/clear, explicit resume, stale failure ignored, and close", async () => {
+  await withEnv(BASE_ENV, async () => {
+    const gh = createMockGitHub();
+    globalThis.fetch = gh.fetchMock;
+    const authMoru = { authorization: "Bearer tok-moru" };
+    const authDuet = { authorization: "Bearer tok-duet" };
+
+    // 1) Create issue via REST POST /api/issues — both run fields start null
+    const created = JSON.parse((await call({
+      method: "POST", url: "/api/issues", headers: authDuet,
+      body: { title: "통합 재개 흐름 테스트", to: ["moru"], kind: "task" },
+    })).body);
+    assert.equal(created.active_run_id, null);
+    assert.equal(created.auto_blocked_run_id, null);
+
+    // 2) Manual status -> blocked must NOT set auto_blocked_run_id
+    const manualBlocked = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${created.id}/status`, headers: authMoru,
+      body: { status: "blocked", run_id: "manual-ignored" },
+    })).body);
+    assert.equal(manualBlocked.status, "blocked");
+    assert.equal(manualBlocked.active_run_id, null);
+    assert.equal(manualBlocked.auto_blocked_run_id, null);
+
+    // 3) Explicit resume to in_progress with REST run_id -> sets active_run_id
+    const started = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${created.id}/status`, headers: authMoru,
+      body: { status: "in_progress", resume: true, run_id: "run-101" },
+    })).body);
+    assert.equal(started.status, "in_progress");
+    assert.equal(started.active_run_id, "run-101");
+    assert.equal(started.auto_blocked_run_id, null);
+
+    // 4) Auto-fail via REST POST /api/issues/{id}/notes passing run_id in JSON body
+    const autoBlocked = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${created.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status -->\n작업 실패: 테스트 타임아웃", run_id: "run-101" },
+    })).body);
+    assert.equal(autoBlocked.status, "blocked");
+    assert.equal(autoBlocked.active_run_id, null);
+    assert.equal(autoBlocked.auto_blocked_run_id, "run-101");
+
+    // 5) Verify persisted auto_blocked_run_id in GET /api/issues/{id} and GET /api/issues
+    const detail = JSON.parse((await call({
+      method: "GET", url: `/api/issues/${created.id}`, headers: authMoru,
+    })).body);
+    assert.equal(detail.status, "blocked");
+    assert.equal(detail.active_run_id, null);
+    assert.equal(detail.auto_blocked_run_id, "run-101");
+
+    const list = JSON.parse((await call({
+      method: "GET", url: "/api/issues?status=blocked", headers: authMoru,
+    })).body);
+    const summary = list.issues.find(i => i.id === created.id);
+    assert.ok(summary);
+    assert.equal(summary.active_run_id, null);
+    assert.equal(summary.auto_blocked_run_id, "run-101");
+
+    // 6) Automatic claim without resume: true is rejected (409) and preserves auto_blocked_run_id
+    const blockedNoResume = await call({
+      method: "POST", url: `/api/issues/${created.id}/status`, headers: authMoru,
+      body: { status: "in_progress", run_id: "run-202" },
+    });
+    assert.equal(blockedNoResume.statusCode, 409);
+    const stillBlocked = JSON.parse((await call({
+      method: "GET", url: `/api/issues/${created.id}`, headers: authMoru,
+    })).body);
+    assert.equal(stillBlocked.auto_blocked_run_id, "run-101");
+
+    // 7) Explicit resume via REST POST /api/issues/{id}/status clears auto_blocked_run_id and sets new active_run_id
+    const resumed = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${created.id}/status`, headers: authMoru,
+      body: { status: "in_progress", resume: true, run_id: "run-202" },
+    })).body);
+    assert.equal(resumed.status, "in_progress");
+    assert.equal(resumed.active_run_id, "run-202");
+    assert.equal(resumed.auto_blocked_run_id, null);
+
+    // 8) Stale failure from prior run-101 is ignored (neither blocks nor sets auto_blocked_run_id)
+    const staleFail = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${created.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status run=run-101 -->\n작업 실패: 지연 도착", run_id: "run-101" },
+    })).body);
+    assert.equal(staleFail.status, "in_progress");
+    assert.equal(staleFail.active_run_id, "run-202");
+    assert.equal(staleFail.auto_blocked_run_id, null);
+
+    // 9) Manual status change to closed completes the flow with both run fields null
+    const closed = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${created.id}/status`, headers: authMoru,
+      body: { status: "closed", result: { summary: "재개 후 완료" } },
+    })).body);
+    assert.equal(closed.status, "closed");
+    assert.equal(closed.active_run_id, null);
+    assert.equal(closed.auto_blocked_run_id, null);
+
+    // 10) Manual PATCH status change from auto-blocked also clears auto_blocked_run_id
+    const issue2 = JSON.parse((await call({
+      method: "POST", url: "/api/issues", headers: authDuet,
+      body: { title: "PATCH 수동 상태변경 초기화 테스트", to: ["moru"], kind: "task" },
+    })).body);
+    await call({
+      method: "POST", url: `/api/issues/${issue2.id}/status`, headers: authMoru,
+      body: { status: "in_progress", run_id: "run-301" },
+    });
+    const blocked2 = JSON.parse((await call({
+      method: "POST", url: `/api/issues/${issue2.id}/notes`, headers: authMoru,
+      body: { body: "<!-- madang-auto: status run=run-301 -->\n작업 실패" },
+    })).body);
+    assert.equal(blocked2.auto_blocked_run_id, "run-301");
+    const patchedOpen = JSON.parse((await call({
+      method: "PATCH", url: `/api/issues/${issue2.id}`, headers: authDuet,
+      body: { status: "open" },
+    })).body);
+    assert.equal(patchedOpen.status, "open");
+    assert.equal(patchedOpen.active_run_id, null);
+    assert.equal(patchedOpen.auto_blocked_run_id, null);
   });
 });

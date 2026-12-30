@@ -200,6 +200,7 @@ function _applyWorkflowUpdate({ issue, actor, args = {}, change, transitions, no
     }
     change(issue, actor, nextArgs, transitions);
     issue.active_run_id = issue.status === "in_progress" ? _normalizeRunId(args.run_id) : null;
+    issue.auto_blocked_run_id = null;
     changed = true;
   } else if (published.provided && published.value && issue.status !== "closed" && issue.status !== "cancelled") {
     const nextArgs = { ...args, status: "closed" };
@@ -208,6 +209,7 @@ function _applyWorkflowUpdate({ issue, actor, args = {}, change, transitions, no
     }
     change(issue, actor, nextArgs, transitions);
     issue.active_run_id = null;
+    issue.auto_blocked_run_id = null;
     changed = true;
   }
   return changed;
