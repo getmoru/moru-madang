@@ -3,6 +3,39 @@
 
 let pendingUploadTarget = null;
 
+function switchView(nextView) {
+  if (!nextView || state.view === nextView) return;
+  state.view = nextView;
+  saveView(nextView);
+  if (state.openId == null && typeof history !== "undefined") {
+    history.replaceState(null, "", `#/${nextView}`);
+  }
+}
+
+function applyAttentionFilter(kind, el) {
+  const isDecision = kind === "decision";
+  const mode = isDecision ? el.dataset.decisionFilter : el.dataset.publishFilter;
+  const next = mode === "toggle"
+    ? !(isDecision ? state.needsDecision : state.publishCheckOnly)
+    : mode === "1";
+  if (isDecision) {
+    state.needsDecision = next;
+    if (el.dataset.publishFilter === "0") state.publishCheckOnly = false;
+  } else {
+    state.publishCheckOnly = next;
+  }
+  if (next) {
+    const both = (state.yard?.issues || []).some(i => isDecisionNeeded(i) && isPublishCheckNeeded(i));
+    if (isDecision && state.publishCheckOnly && !both) state.publishCheckOnly = false;
+    if (!isDecision && state.needsDecision && !both) state.needsDecision = false;
+    if (state.status === "closed" || state.status === "cancelled") state.status = null;
+    switchView(resolveAttentionView(state.view, kind));
+  }
+  listPageNumber = 1;
+  state.mobileSidebarOpen = false;
+  render();
+}
+
 document.addEventListener("change", async e => {
   if (e.target.id === "claim-to" && e.target.value && state.openId != null) {
     const select = e.target;
@@ -109,33 +142,26 @@ document.addEventListener("click", async e => {
     state.needsDecision = false;
     state.publishCheckOnly = false;
     state.query = "";
+    state.mobileSidebarOpen = false;
     const searchEl = $("#search-input");
     if (searchEl) searchEl.value = "";
     listPageNumber = 1;
     render();
     return;
   }
+  if (e.target.closest("[data-editorial-reset]")) {
+    state.agent = null;
+    state.publishCheckOnly = false;
+    state.needsDecision = false;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    render();
+    return;
+  }
   const decFilter = e.target.closest("[data-decision-filter]");
-  if (decFilter) {
-    const mode = decFilter.dataset.decisionFilter;
-    state.needsDecision = mode === "toggle" ? !state.needsDecision : mode === "1";
-    if (decFilter.dataset.publishFilter === "0") state.publishCheckOnly = false;
-    listPageNumber = 1;
-    state.mobileSidebarOpen = false;
-    if (!["board", "list", "editorial"].includes(state.view)) state.view = "list";
-    render();
-    return;
-  }
+  if (decFilter) { applyAttentionFilter("decision", decFilter); return; }
   const pubFilter = e.target.closest("[data-publish-filter]");
-  if (pubFilter && !decFilter) {
-    const mode = pubFilter.dataset.publishFilter;
-    state.publishCheckOnly = mode === "toggle" ? !state.publishCheckOnly : mode === "1";
-    listPageNumber = 1;
-    state.mobileSidebarOpen = false;
-    if (!["board", "list", "editorial"].includes(state.view)) state.view = "editorial";
-    render();
-    return;
-  }
+  if (pubFilter) { applyAttentionFilter("publish", pubFilter); return; }
   const upBtn = e.target.closest("[data-upload-target]");
   if (upBtn) {
     pendingUploadTarget = upBtn.dataset.uploadTarget;
@@ -258,7 +284,10 @@ document.addEventListener("click", async e => {
     state.agent = null;
     state.status = null;
     state.kind = null;
+    state.needsDecision = false;
+    state.publishCheckOnly = false;
     state.query = "";
+    state.mobileSidebarOpen = false;
     listPageNumber = 1;
     $("#search-input").value = "";
     render();

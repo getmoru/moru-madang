@@ -43,8 +43,8 @@ function _renderSidebarFilters(summary, allBoard) {
   const filtersEl = $("#sidebar-filters");
   if (!filtersEl) return;
   const scope = `<span class="sb-scope-tag" title="편집국·수다방 포함 전체 기준">전체</span>`;
-  const decisionCount = (state.yard?.issues || []).filter(i => i.needs_decision && i.status !== "closed" && i.status !== "cancelled").length;
-  const publishCheckCount = (state.yard?.issues || []).filter(i => i.publish_check_needed).length;
+  const decisionCount = (state.yard?.issues || []).filter(isDecisionNeeded).length;
+  const publishCheckCount = (state.yard?.issues || []).filter(isPublishCheckNeeded).length;
   filtersEl.innerHTML = `
     <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">확인 필요 ${scope}</span>${(state.needsDecision || state.publishCheckOnly) ? `<button class="sb-clear" data-decision-filter="0" data-publish-filter="0" type="button">해제</button>` : ""}</div><div class="sb-list">
       <button class="sb-item ${state.needsDecision ? "on" : ""}" data-decision-filter="toggle" type="button"><span class="sb-item-left"><span class="status-dot st-blocked"></span><span class="sb-item-text">결정 필요</span></span><span class="sb-count">${decisionCount}</span></button>
@@ -178,7 +178,7 @@ function loadList() {
   if (!state.yard) return;
   const sortKey = state.listSort === "created" ? "created_at" : "updated_at";
   const dir = state.listDir === "asc" ? 1 : -1;
-  const filtered = boardIssues().filter(matchesFilters);
+  const filtered = listIssues().filter(matchesFilters);
   const rows = buildFamilyListRows(filtered, state.yard.issues, sortKey, dir);
   const perPage = 25;
   const total = rows.length;
