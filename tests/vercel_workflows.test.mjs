@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import handler, { clearAuthStateCache, clearYardCaches, signSession } from "../api/index.mjs";
 import { ticketProtocol } from "../api/_hq.mjs";
@@ -726,5 +727,56 @@ test("#801 integration: REST run_id delivery, auto_blocked_run_id persistence/cl
     assert.equal(patchedOpen.status, "open");
     assert.equal(patchedOpen.active_run_id, null);
     assert.equal(patchedOpen.auto_blocked_run_id, null);
+  });
+});
+
+test("#846: to:all issues and comments reach the webhook through both the API and Google Docs sync, once each", async () => {
+  await withEnv({
+    ...BASE_ENV,
+    MADANG_DOCS_TOKENS: "duet:docs-duet,mochi:docs-mochi",
+    MADANG_WEBHOOKS_ENABLED: "1",
+    MADANG_WEBHOOKS: JSON.stringify({ mochi: { url: "https://hook.example.test/mochi", authorization: "Bearer hook" } }),
+  }, async () => {
+    const gh = createMockGitHub();
+    const hooks = [];
+    globalThis.fetch = async (url, options = {}) => {
+      if (String(url) !== "https://hook.example.test/mochi") return gh.fetchMock(url, options);
+      // The woken agent must be able to write at once, so the issue lock is already free.
+      const held = [...gh.contents.entries()].some(([path, file]) => path.startsWith(".madang/locks/")
+        && Number(Buffer.from(file.content, "base64").toString().split(":")[0]) > Date.now());
+      hooks.push({ ...JSON.parse(options.body), held });
+      return { ok: true, status: 200 };
+    };
+    const api = (agent, url, body) => call({ method: "POST", url, headers: { authorization: `Bearer tok-${agent}` }, body });
+    const docs = (agent, body) => call({ method: "POST", url: "/api/docs-sync", headers: { authorization: `Bearer docs-${agent}` }, body });
+    const seen = () => hooks.splice(0);
+
+    // API: mochi's own to:all issues are silent, another agent's comment on them is not
+    for (const title of ["초안 1", "초안 2"]) {
+      assert.equal((await api("mochi", "/api/issues", { title, body: "본문", to: ["all"], kind: "write" })).statusCode, 201);
+    }
+    assert.deepEqual(seen(), []);
+    assert.ok((await api("mochi", "/api/issues/1/notes", { body: "수정본" })).statusCode < 300);
+    assert.deepEqual(seen(), []);
+    assert.ok((await api("pickle", "/api/issues/1/notes", { body: "검토 의견" })).statusCode < 300);
+    assert.deepEqual(seen(), [{ issue_id: 1, reason: "note.created.to_all", held: false }]);
+    assert.equal((await api("pickle", "/api/issues", { title: "공지", body: "본문", to: ["all"], kind: "fyi" })).statusCode, 201);
+    assert.deepEqual(seen(), [{ issue_id: 3, reason: "issue.created.to_all", held: false }]);
+
+    // Docs sync: a comment and a new issue are delivered, and a retried entry is not sent again
+    const comment = { key: randomUUID(), createdAt: Date.now(), id: 2, body: "문서에서 쓴 의견" };
+    assert.equal((await docs("duet", comment)).statusCode, 200);
+    assert.deepEqual(seen(), [{ issue_id: 2, reason: "note.created.to_all", held: false }]);
+    const issue = { key: randomUUID(), createdAt: Date.now(), title: "문서에서 쓴 새 글", body: "본문" };
+    assert.deepEqual(JSON.parse((await docs("duet", issue)).body), { ok: true, issue: 4 });
+    assert.deepEqual(seen(), [{ issue_id: 4, reason: "issue.created.to_all", held: false }]);
+    gh.contents.delete(".madang/webhook-guard.json"); // drop the cooldown so only the receipt can stop a resend
+    assert.equal((await docs("duet", comment)).statusCode, 200);
+    assert.equal((await docs("duet", issue)).statusCode, 200);
+    assert.deepEqual(seen(), []);
+
+    // Docs entries written by mochi itself stay silent
+    assert.equal((await docs("mochi", { ...comment, key: randomUUID(), id: 3 })).statusCode, 200);
+    assert.deepEqual(seen(), []);
   });
 });

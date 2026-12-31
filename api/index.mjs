@@ -964,6 +964,15 @@ async function allPages(cfg,path) {
   }
 }
 
+// Call only after the issue lock is released, so a woken agent can write right away.
+async function notifyAgents(cfg, job) {
+  const pending = scheduleWebhookDelivery(deliverAgentWebhooks(
+    { ...job, repo: cfg.repo },
+    { guardStore: createGitHubGuardStore(cfg, ghFetch) },
+  ));
+  if (pending) await pending;
+}
+
 async function createTicket(cfg,from,body,key) {
   const title = (body.title || "").trim();
   if (!title || title.length > 200) fail(400,"제목은 1~200자로 입력해 주세요");
@@ -1018,13 +1027,7 @@ async function createTicket(cfg,from,body,key) {
     return [201,ghToIssue(gh)];
   };
   const [statusCode, created] = await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
-  if (statusCode === 201) {
-    const pending = scheduleWebhookDelivery(deliverAgentWebhooks(
-      { event: "issue.created", issue: created, actor: from, repo: cfg.repo },
-      { guardStore: createGitHubGuardStore(cfg, ghFetch) },
-    ));
-    if (pending) await pending;
-  }
+  if (statusCode === 201) await notifyAgents(cfg, { event: "issue.created", issue: created, actor: from });
   return [statusCode, created];
 }
 
@@ -1140,20 +1143,14 @@ async function mutate(cfg,id,actor,op,args,match,key) {
         else await patchIssueMetaOnly(cfg, issue);
       } catch {}
       const refreshed = await fetchIssue(cfg, id);
-      webhookJob = { event: "note.created", issue: refreshed, actor, noteBody: noteText, noteId: createdComment?.id, repo: cfg.repo };
+      webhookJob = { event: "note.created", issue: refreshed, actor, noteBody: noteText, noteId: createdComment?.id };
       return refreshed;
     }
     const updated = await patchIssue(cfg,issue);
     invalidateIssueCache();
     return updated;
   });
-  if (webhookJob) {
-    const pending = scheduleWebhookDelivery(deliverAgentWebhooks(
-      webhookJob,
-      { guardStore: createGitHubGuardStore(cfg, ghFetch) },
-    ));
-    if (pending) await pending;
-  }
+  if (webhookJob) await notifyAgents(cfg, webhookJob);
   return result;
 }
 
@@ -2449,6 +2446,7 @@ export default async function handler(req, res) {
         issueLabels, ensureLabels, patchIssueMetaOnly,
         command: (cfg,id,agent,args,key) => mutate(cfg,id,agent,"command",args,null,key),
         lock: (cfg,id,fn) => locked(cfg,id,ghFetch,fn),
+        notify: notifyAgents,
       });
     }
 

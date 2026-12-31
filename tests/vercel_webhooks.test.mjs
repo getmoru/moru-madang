@@ -86,7 +86,7 @@ test("Item 5: webhooks are disabled by default, restricted to mochi only, and re
   assert.deepEqual(repo.stats(), { reads: 0, writes: 0 });
 });
 
-test("Item 5: narrow trigger rules exclude to:all (even combined or claimed), kind:chat, agent notes, auto-status notes, and closed issues", async () => {
+test("Item 5: directly assigned issues exclude kind:chat, agent notes, auto-status notes, and closed issues", async () => {
   const targets = [MOCHI_TARGET];
 
   // Direct to:mochi issue matches
@@ -95,31 +95,13 @@ test("Item 5: narrow trigger rules exclude to:all (even combined or claimed), ki
     issue: { id: 10, to: ["mochi"], kind: "task", status: "open" },
   }).length, 1);
 
-  // to:all does NOT match
-  assert.equal(matchingWebhookTargets(targets, {
-    event: "issue.created", actor: "owner",
-    issue: { id: 11, to: ["all"], kind: "task", status: "open" },
-  }).length, 0);
-
-  // to:["all", "mochi"] does NOT match (all excluded)
-  assert.equal(matchingWebhookTargets(targets, {
-    event: "issue.created", actor: "owner",
-    issue: { id: 110, to: ["all", "mochi"], kind: "task", status: "open" },
-  }).length, 0);
-
-  // to:["all"] with claimed_by:"mochi" on note.created does NOT match (all excluded)
-  assert.equal(matchingWebhookTargets(targets, {
-    event: "note.created", actor: "owner", noteBody: "모찌 확인해줘",
-    issue: { id: 111, to: ["all"], claimed_by: "mochi", kind: "task", status: "in_progress" },
-  }).length, 0);
-
   // kind:chat does NOT match
   assert.equal(matchingWebhookTargets(targets, {
     event: "issue.created", actor: "owner",
     issue: { id: 12, to: ["mochi"], kind: "chat", status: "open" },
   }).length, 0);
 
-  // note.created by owner on direct to:mochi or claimed_by:mochi (without all) matches
+  // note.created by owner on direct to:mochi or claimed_by:mochi matches
   assert.equal(matchingWebhookTargets(targets, {
     event: "note.created", actor: "owner", noteBody: "모찌 확인해줘",
     issue: { id: 13, to: ["duet"], claimed_by: "mochi", kind: "task", status: "in_progress" },
@@ -147,11 +129,52 @@ test("Item 5: narrow trigger rules exclude to:all (even combined or claimed), ki
   const repo = createFakeGitHubRepo();
   const guardStore = createGitHubGuardStore({ repo: "owner/madang" }, repo.ghFetch);
   const skipped = await deliverAgentWebhooks(
-    { event: "issue.created", issue: { id: 17, to: ["all"], kind: "task", status: "open" }, actor: "owner" },
+    { event: "issue.created", issue: { id: 17, to: ["duet"], kind: "task", status: "open" }, actor: "owner" },
     { enabled: true, targets, guardStore, fetchImpl: async () => ({ ok: true, status: 200 }) },
   );
   assert.equal(skipped.skipped, "no_match");
   assert.deepEqual(repo.stats(), { reads: 0, writes: 0 });
+});
+
+test("#846: to:all issues wake configured agents for new issues and every participant's comments, except their own", async () => {
+  resetWebhookGuardState();
+  const targets = [MOCHI_TARGET];
+  const count = input => matchingWebhookTargets(targets, input).length;
+  const all = { id: 11, to: ["all"], from: "mochi", kind: "write", status: "open" };
+
+  assert.equal(count({ event: "issue.created", actor: "duet", issue: all }), 1);
+  assert.equal(count({ event: "note.created", actor: "owner", noteBody: "의견", issue: all }), 1);
+  assert.equal(count({ event: "note.created", actor: "gemini", noteBody: "의견", issue: all }), 1);
+  assert.equal(count({ event: "note.created", actor: "gemini", noteBody: "의견", issue: { ...all, to: ["mochi", "all"] } }), 1);
+
+  // Never woken by its own issue or comment, even when it holds the claim
+  assert.equal(count({ event: "issue.created", actor: "mochi", issue: all }), 0);
+  assert.equal(count({ event: "note.created", actor: "mochi", noteBody: "수정본", issue: { ...all, claimed_by: "mochi" } }), 0);
+
+  // Chat rooms, auto-status notes and finished issues stay excluded
+  assert.equal(count({ event: "issue.created", actor: "duet", issue: { ...all, kind: "chat" } }), 0);
+  assert.equal(count({ event: "note.created", actor: "duet", noteBody: "잡담", issue: { ...all, kind: "chat" } }), 0);
+  assert.equal(count({ event: "note.created", actor: "duet", noteBody: "<!-- madang-auto: status -->\n실패", issue: all }), 0);
+  for (const status of ["closed", "cancelled"]) {
+    assert.equal(count({ event: "note.created", actor: "duet", noteBody: "끝난 티켓", issue: { ...all, status } }), 0);
+  }
+
+  // Same two-field payload and signature; reason tells to:all apart
+  const requests = [];
+  const deliver = input => deliverAgentWebhooks(input, {
+    enabled: true, targets, nowMs: Date.parse("2026-12-31T04:21:00Z"),
+    fetchImpl: async (_url, init) => { requests.push(init); return { ok: true, status: 200 }; },
+  });
+  await deliver({ event: "issue.created", actor: "duet", issue: all });
+  await deliver({ event: "note.created", actor: "gemini", noteBody: "의견", issue: { ...all, id: 12 } });
+  assert.deepEqual(requests.map(r => JSON.parse(r.body)), [
+    { issue_id: 11, reason: "issue.created.to_all" },
+    { issue_id: 12, reason: "note.created.to_all" },
+  ]);
+  assert.match(requests[0].headers["X-Madang-Signature"], /^t=\d+,v1=[0-9a-f]{64}$/);
+
+  // The five-minute per-issue cooldown still bounds a busy thread
+  assert.equal((await deliver({ event: "note.created", actor: "duet", noteBody: "바로 이어서", issue: { ...all, id: 12 } })).skipped, "cooldown");
 });
 
 test("Item 5: minimal payload (issue_id + reason only), redirect blocked, HMAC signature, cooldown, daily cap, and 3-failure circuit breaker", async () => {
