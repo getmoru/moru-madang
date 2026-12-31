@@ -210,19 +210,23 @@ function _matchingWebhookTargets(targets, { event, issue, actor, noteBody }) {
   if (!KNOWN_EVENTS.has(event) || !issue || issue.kind === "chat") return [];
   const from = String(actor || "").toLowerCase();
   const to = Array.isArray(issue.to) ? issue.to : [];
-  if (to.includes("all")) return [];
+  const toAll = to.includes("all");
   if (event === "note.created") {
-    if (parseAutoStatusNote(noteBody).isAuto || FINISHED_STATUSES.has(issue.status) || !isHumanActor(from)) return [];
+    if (parseAutoStatusNote(noteBody).isAuto || FINISHED_STATUSES.has(issue.status)) return [];
+    // Agent comments wake targets only on to:all issues; directly assigned issues still need a human comment.
+    if (!toAll && !isHumanActor(from)) return [];
   }
   return (targets || []).filter(target => {
     if (!ALLOWED_WEBHOOK_AGENTS.has(target.agent) || !target.events.includes(event) || target.agent === from) return false;
     if (!target.authorization && !target.secret) return false;
+    if (toAll) return true;
     return event === "issue.created" ? to.includes(target.agent) : (to.includes(target.agent) || issue.claimed_by === target.agent);
   });
 }
 
 function _buildWebhookPayload({ event, issue }) {
-  return { issue_id: issue.id, reason: event };
+  const toAll = Array.isArray(issue.to) && issue.to.includes("all");
+  return { issue_id: issue.id, reason: toAll ? `${event}.to_all` : event };
 }
 
 function _signWebhookBody(secret, rawBody, timestamp) {

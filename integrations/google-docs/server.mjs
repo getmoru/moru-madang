@@ -64,10 +64,12 @@ export async function handleDocsSync(req, res, api) {
       await api.command(cfg,entry.id,agent,args,receipt);
       return sendJson(res,200,{ok:true,issue:entry.id});
     }
-    const issue = entry.id
+    const published = entry.id
       ? await api.lock(cfg,entry.id,() => publishComment(cfg, agent, entry, receipt, api))
       : await publishIssue(cfg, agent, entry, receipt, api);
-    return sendJson(res, 200, { ok: true, issue });
+    // A retried entry that was already stored returns no job, so it never wakes anyone twice.
+    if (published.job) await api.notify(cfg, { ...published.job, actor: agent });
+    return sendJson(res, 200, { ok: true, issue: published.id });
   }
 
   res.setHeader("Allow", "GET, POST");
@@ -107,7 +109,8 @@ function since(entry) {
 async function publishComment(cfg, agent, entry, receipt, api) {
   const { ghFetch, ghToIssue, encodeCommentBody, decodeCommentBody, patchIssueMetaOnly } = api;
   const raw = await ghFetch(cfg, `/issues/${entry.id}`);
-  if (raw.pull_request || !isRecipient(ghToIssue(raw), agent)) {
+  const issue = raw.pull_request ? null : ghToIssue(raw);
+  if (!issue || !isRecipient(issue, agent)) {
     throw Object.assign(new Error("Issue is unavailable to this agent"), { statusCode: 404 });
   }
 
@@ -115,7 +118,7 @@ async function publishComment(cfg, agent, entry, receipt, api) {
   for await (const comment of pages(ghFetch, cfg, `/issues/${entry.id}/comments?since=${since(entry)}`)) {
     if (!comment.body?.startsWith(prefix)) continue;
     if (decodeCommentBody(comment.body).body !== entry.body) throw changedEntry();
-    return entry.id;
+    return { id: entry.id };
   }
   await ghFetch(cfg, `/issues/${entry.id}/comments`, {
     method: "POST",
@@ -128,17 +131,17 @@ async function publishComment(cfg, agent, entry, receipt, api) {
   } catch {
     // The comment itself is durable even if its summary metadata cannot be updated.
   }
-  return entry.id;
+  return { id: entry.id, job: { event: "note.created", issue, noteBody: entry.body } };
 }
 
 async function publishIssue(cfg, agent, entry, receipt, api) {
-  const { ghFetch, decodeIssueBody, encodeIssueBody, issueLabels, ensureLabels } = api;
+  const { ghFetch, ghToIssue, decodeIssueBody, encodeIssueBody, issueLabels, ensureLabels } = api;
   for await (const raw of pages(ghFetch, cfg, `/issues?state=all&since=${since(entry)}`)) {
     if (raw.pull_request) continue;
     const { body, meta } = decodeIssueBody(raw.body);
     if (meta.docs_sync !== receipt) continue;
     if (raw.title !== entry.title || body !== entry.body) throw changedEntry();
-    return raw.number;
+    return { id: raw.number };
   }
   const draft = { kind: "discuss", priority: "normal", from: agent, to: ["all"], status: "open", docs_sync: receipt };
   const labels = issueLabels(draft);
@@ -147,7 +150,7 @@ async function publishIssue(cfg, agent, entry, receipt, api) {
     method: "POST",
     body: JSON.stringify({ title: entry.title, body: encodeIssueBody(entry.body, draft), labels }),
   });
-  return created.number;
+  return { id: created.number, job: { event: "issue.created", issue: ghToIssue(created) } };
 }
 
 function changedEntry() {
